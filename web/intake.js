@@ -16,10 +16,10 @@ window.IntakeView = (() => {
   }
 
   function drawHubCards() {
-    const s = appData.summary, r2 = wf?.r2 || {};
+    const s = appData.counts || {}, r2 = appData.r2 || wf?.r2 || {};
     $('opHubCards').innerHTML = [
       [s.pending_review, 'Waiting for Approval', s.pending_review > 0 ? 'warn-c' : 'ok-c'],
-      [s.locked_drop_zones + ' / ' + s.total_channels, 'Drop Zones Locked', ''],
+      [(s.locked_channels || 0) + ' / ' + (s.total_channels || 0), 'Drop Zones Locked', ''],
       [r2.configured ? 'Live (R2)' : 'Staged Local', 'Cloud Storage (R2)', r2.configured ? 'ok-c' : ''],
       [s.approved, 'Approved Items', 'ok-c'],
     ].map(([v, l, c]) => `<div class="panel big-stat ${c}"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
@@ -68,13 +68,13 @@ window.IntakeView = (() => {
 
   function drawDropZones() {
     const q = dzSearch.trim().toLowerCase();
-    const list = (appData.channels || []).filter((c) => !q || (c.name + ' ' + c.id + ' ' + c.category).toLowerCase().includes(q));
+    const list = (appData.drop_zones || []).filter((c) => !q || (c.name + ' ' + c.id + ' ' + c.category).toLowerCase().includes(q));
     $('opDropZones').innerHTML = '<div class="tbl"><table><thead><tr><th>Channel</th><th>Partner Lock</th><th>Pending</th><th>Approved</th><th>Actions</th></tr></thead><tbody>' +
       list.slice(0, 65).map((c) => `<tr>
         <td><b>${esc(c.name)}</b><div class="small muted">/drop/${esc(c.id)} · ${esc(c.category || '')}</div></td>
         <td>${c.locked ? '<span class="pill ok">Locked</span>' : '<span class="pill b">Unlocked</span>'}</td>
-        <td>${c.pending_count ? `<span class="pill a">${c.pending_count} waiting</span>` : '<span class="small muted">0</span>'}</td>
-        <td class="small muted">${c.approved_count}</td>
+        <td>${c.pending ? `<span class="pill a">${c.pending} waiting</span>` : '<span class="small muted">0</span>'}</td>
+        <td class="small muted">${c.approved || 0}</td>
         <td class="actions">
           <a class="btn ghost sm" href="/drop/${esc(c.id)}" target="_blank" rel="noopener">Open Drop Page</a>
           <button type="button" class="btn ghost sm" data-cp="${esc(c.id)}">Copy Link</button>

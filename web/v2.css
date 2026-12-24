@@ -124,3 +124,5 @@ input:focus{border-color:var(--onair);outline:none}input[type=checkbox]{accent-c
 @media (max-width:560px){
   .grid4,.diag-grid{grid-template-columns:1fr}
 }
+
+#opQStatus,#opDzSearch{background:var(--bg2,#0f0a21);color:var(--text,#f8fafc);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px}
