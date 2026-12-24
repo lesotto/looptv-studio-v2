@@ -72,6 +72,17 @@
     $('stLocal').innerHTML = r.local.map(row).join('') + `<p class="small muted">Connected Macs: ${r.workers.length ? r.workers.map(esc).join(', ') : 'none'}</p>`;
     $('stCloud').innerHTML = r.cloud.map(row).join(''); $('stDel').innerHTML = r.delivery.map(row).join('');
     $('stSend').disabled = r.delivery.some((x) => !x.ready);
+    const ts = r.target_spec, pbs = r.pbs_neta_spec;
+    $('stSpecs').innerHTML = [
+      ts ? `<div class="eng"><span class="lamp on"></span><div><b>Loop TV commercial master</b><span class="small muted">${ts.width}×${ts.height} · ${ts.fps} fps progressive · H.264 ${ts.video_bitrate} · AAC ${ts.audio_bitrate} / ${ts.audio_sample_rate / 1000} kHz · ${ts.loudness_lufs} LUFS · ${ts.max_seconds}s cap</span></div><span class="small">Confirm once with Dalibor &amp; Marko</span></div>` : '',
+      pbs ? `<div class="eng"><span class="lamp on"></span><div><b>PBS / NETA broadcast master</b><span class="small muted">${pbs.width}×${pbs.height} · ${pbs.fps} interlaced TFF MXF · ${pbs.audio_codec} · ${pbs.loudness_lkfs} LKFS · up to ${pbs.full_episode_max_seconds / 60} min (26:46 exempt)</span></div><span class="small">Separate source master</span></div>` : '',
+      ...(r.retired_platforms || []).map((x) => `<div class="eng"><span class="lamp"></span><div><b>${esc(x.name)}</b><span class="small muted">${esc(x.note)}</span></div><span class="small">Retired</span></div>`)
+    ].join('');
+    const chs = Object.values(r.channels || {}), st = r.scan_tracking || {}, vp = r.venue_protection || {};
+    $('stLaunch').innerHTML =
+      `<div class="eng"><span class="lamp ${st.enabled ? 'on' : ''}"></span><div><b>QR scan tracking</b><span class="small muted">${esc(st.note || '')}</span></div><span class="small">${st.enabled ? 'Active' : 'Set PUBLIC_BASE_URL'}</span></div>` +
+      `<div class="eng"><span class="lamp ${vp.protected_venues ? 'on' : ''}"></span><div><b>Venue edit protection</b><span class="small muted">${vp.protected_venues || 0} of ${vp.total_venues || 0} venues protected with a passcode</span></div><span class="small">Available</span></div>` +
+      `<div style="margin-top:10px">${chs.map((c) => `<div class="chan" style="margin-top:6px"><div><b>${esc(c.name)}</b><span class="small muted">${mmss(c.seconds)} / 60:00</span></div><div class="meter"><i style="width:${Math.min(100, c.seconds / 36)}%"></i></div><span class="small muted">${c.ready ? 'Ready' : `Needs ${Math.ceil(c.needs_seconds / 60)}m`}</span></div>`).join('')}</div>`;
   }
 
   document.addEventListener('DOMContentLoaded', () => {
@@ -79,7 +90,9 @@
     $('plEvery').onchange = (e) => patch({ promo_every_minutes: +e.target.value }); $('plClips').onchange = (e) => patch({ promo_every_clips: +e.target.value });
     $('plAds').onchange = (e) => patch({ network_ads: e.target.checked }); $('plLane').onchange = (e) => patch({ lane: e.target.value });
     $('plSim').onclick = (e) => run(e.target, async () => drawReport(await api(`/api/venues/${plV.id}/simulate`, { method: 'POST' })), 'Simulating');
-    $('dpForm').onsubmit = (e) => { e.preventDefault(); run(e.submitter, async () => { const f = new FormData(e.target); for (const k of ['interleave', 'rights']) f.set(k, f.has(k)); if (!f.get('file').size) f.delete('file'); if (!f.get('artwork').size) f.delete('artwork'); await api('/api/ingest/partner', { body: f }); e.target.reset(); toast('Received. Converting once for every screen.'); library(); }, 'Sending'); };
+    const syncLane = () => { const pbs = $('dpLane').value === 'pbs_clean'; $('dpPbsNote').hidden = !pbs; $('dpFullEpRow').hidden = !pbs; $('dpInterleave').disabled = pbs; if (pbs) $('dpInterleave').checked = false; else $('dpFullEp').checked = false; };
+    $('dpLane').onchange = syncLane; syncLane();
+    $('dpForm').onsubmit = (e) => { e.preventDefault(); run(e.submitter, async () => { const f = new FormData(e.target); for (const k of ['interleave', 'full_episode', 'rights']) f.set(k, f.has(k)); if (!f.get('file').size) f.delete('file'); if (!f.get('artwork').size) f.delete('artwork'); await api('/api/ingest/partner', { body: f }); e.target.reset(); syncLane(); toast('Received. Converting once for every screen.'); library(); }, 'Sending'); };
     $('dpUrl').oninput = (e) => { $('dpHls').hidden = !/\.m3u8/i.test(e.target.value); };
     $('trForm').onsubmit = (e) => { e.preventDefault(); run(e.submitter, async () => { await api('/api/tracks', { body: new FormData(e.target) }); e.target.reset(); toast('Song saved.'); library(); }, 'Saving'); };
     $('mvGo').onclick = (e) => run(e.target, async () => { await api('/api/music-video', { json: { track_id: $('mvTrack').value, channel: $('mvCh').value || null, venue_id: $('mvVenue').value || null, qr: $('mvQr').value.trim() || null } }); toast('Cutting pictures to the beat.'); library(); });

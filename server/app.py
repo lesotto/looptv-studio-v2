@@ -78,7 +78,7 @@ def catalog():
     return {"channels": CHANNELS, "characters": CHARACTERS, "limits": LIMITS, "preview_stack": PREVIEW_STACK,
             "video_models": VIDEO_MODELS, "other_prices": OTHER_PRICES, "stages": pipeline.STAGES,
             "stage_labels": pipeline.STAGE_LABELS, "profiles": {"llm": llm.PROFILE, "media": media.PROFILE}, "engines": engines(),
-            "tracks": list(DB["tracks"].values()), "venues": [{"id": v["id"], "name": v["profile"]["name"], "sample": v["sample"], "status": v["status"]} for v in DB["venues"].values()]}
+            "tracks": list(DB["tracks"].values()), "venues": [{"id": v["id"], "name": v["profile"]["name"], "sample": v["sample"], "status": v["status"], "edit_protected": bool(v.get("edit_lock"))} for v in DB["venues"].values()]}
 
 
 @app.post("/api/runs")
@@ -146,6 +146,8 @@ async def autopilot(body: AutoIn):
         return await pipeline.plan_slate(body.count, body.run, body.engine)
     except HTTPException:
         raise
+    except llm.LLMNotConfigured as e:
+        raise HTTPException(503, str(e))
     except Exception as e:
         raise HTTPException(500, f"Programming Director failed: {e}")
 
@@ -166,6 +168,10 @@ class PatchIn(BaseModel):
 class EngineIn(BaseModel):
     engine: str | None = None
 
+class LockIn(BaseModel):
+    passcode: str | None = None
+    current_passcode: str | None = None
+
 
 def V(vid):
     v = DB["venues"].get(vid)
@@ -179,10 +185,17 @@ def bg(coro):
     t = asyncio.create_task(coro); TASKS.add(t); t.add_done_callback(TASKS.discard)
 TASKS = set()
 
+def require_venue_edit(v, req: Request, token: str | None = None):
+    if not v.get("edit_lock"):
+        return
+    cand = token if token is not None else req.headers.get("x-venue-token")
+    if not venue.verify_edit_lock(v, cand):
+        raise HTTPException(401, "This venue is edit-protected. Enter the venue passcode to make changes.")
+
 def venue_view(v):
     mine = sorted((a for a in DB["assets"].values() if a.get("venue_id") == v["id"] and a["status"] != "stopped"), key=lambda a: a["published"], reverse=True)
     shows = [summary(r) | {"final": r.get("final")} for r in (pipeline.RUNS.get(x) for x in v.get("shows", [])) if r and not r.get("asset_guid")]
-    return {k: x for k, x in v.items() if k != "site_hash"} | {"assets": mine, "shows": shows, "channels": playlist.channel_status()}
+    return {k: x for k, x in v.items() if k not in ("site_hash", "edit_lock")} | {"edit_protected": bool(v.get("edit_lock")), "assets": mine, "shows": shows, "channels": playlist.channel_status()}
 
 
 @app.post("/api/venues")
@@ -193,48 +206,66 @@ async def create_venue(body: VenueIn):
         try: await asyncio.to_thread(venue.public_url, body.website)
         except ValueError as e: raise HTTPException(400, str(e))
     if len(DB["venues"]) >= 500: raise HTTPException(429, "Venue limit reached on this server")
-    return venue_view(await venue.new_venue(n, body.website.strip()))
+    try:
+        return venue_view(await venue.new_venue(n, body.website.strip()))
+    except llm.LLMNotConfigured as e:
+        raise HTTPException(503, str(e))
 
 @app.get("/api/venues/{vid}")
 def get_venue(vid: str): return venue_view(V(vid))
 
-@app.post("/api/venues/{vid}/answer")
-async def answer(vid: str, body: TextIn):
+@app.post("/api/venues/{vid}/lock")
+def lock_venue(vid: str, body: LockIn, req: Request):
     v = V(vid)
+    if v.get("edit_lock"):
+        require_venue_edit(v, req, body.current_passcode if body.current_passcode is not None else req.headers.get("x-venue-token"))
+    try:
+        venue.set_edit_lock(v, body.passcode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store.save()
+    return venue_view(v)
+
+@app.post("/api/venues/{vid}/answer")
+async def answer(vid: str, body: TextIn, req: Request):
+    v = V(vid); require_venue_edit(v, req)
     if v["status"] != "asking" or not body.text.strip(): raise HTTPException(400, "There is no open question")
-    await venue.answer(v, body.text.strip()); return venue_view(v)
+    try:
+        await venue.answer(v, body.text.strip()); return venue_view(v)
+    except llm.LLMNotConfigured as e:
+        raise HTTPException(503, str(e))
 
 @app.post("/api/venues/{vid}/skip")
-async def skip(vid: str):
-    v = V(vid); v["question"], v["status"] = None, "ready_to_build"; store.save(); return venue_view(v)
+async def skip(vid: str, req: Request):
+    v = V(vid); require_venue_edit(v, req); v["question"], v["status"] = None, "ready_to_build"; store.save(); return venue_view(v)
 
 @app.post("/api/venues/{vid}/build")
-async def build(vid: str, body: EngineIn):
-    v = V(vid); idle(v); eng = need_engine(body.engine); bg(venue.build(v, eng)); await asyncio.sleep(0.05); return venue_view(v)
+async def build(vid: str, body: EngineIn, req: Request):
+    v = V(vid); require_venue_edit(v, req); idle(v); eng = need_engine(body.engine); bg(venue.build(v, eng)); await asyncio.sleep(0.05); return venue_view(v)
 
 @app.post("/api/venues/{vid}/ask")
-async def ask(vid: str, body: TextIn):
-    v = V(vid); idle(v)
+async def ask(vid: str, body: TextIn, req: Request):
+    v = V(vid); require_venue_edit(v, req); idle(v)
     if not body.text.strip(): raise HTTPException(400, "Type what you want on your screens")
     if len(pipeline.QUEUE) >= 6: raise HTTPException(429, "The studio queue is full. Try again shortly.")
     eng = need_engine(body.engine); bg(venue.ask(v, body.text.strip(), eng, pipeline.enqueue)); await asyncio.sleep(0.05); return venue_view(v)
 
 @app.post("/api/venues/{vid}/rescan")
-async def rescan(vid: str):
-    v = V(vid); idle(v)
+async def rescan(vid: str, req: Request):
+    v = V(vid); require_venue_edit(v, req); idle(v)
     if not v["profile"].get("website"): raise HTTPException(400, "Add a website first")
     bg(venue.rescan(v)); await asyncio.sleep(0.05); return venue_view(v)
 
 @app.patch("/api/venues/{vid}")
-def patch_venue(vid: str, body: PatchIn):
-    v = V(vid)
+def patch_venue(vid: str, body: PatchIn, req: Request):
+    v = V(vid); require_venue_edit(v, req)
     if body.recipe is not None: v["recipe"] = playlist.clean_recipe(v["recipe"] | body.recipe)
     if body.profile is not None: v["profile"] = venue.merge_profile(v["profile"], body.profile)
     venue.write_bundle(v); store.save(); return venue_view(v)
 
 @app.post("/api/venues/{vid}/photo")
-async def photo(vid: str, file: UploadFile = File(...)):
-    v = V(vid); b = await file.read(15_000_001)
+async def photo(vid: str, req: Request, file: UploadFile = File(...)):
+    v = V(vid); require_venue_edit(v, req); b = await file.read(15_000_001)
     if len(b) > 15_000_000: raise HTTPException(400, "Use a photo under 15 MB")
     from PIL import Image, ImageOps
     import io
@@ -253,9 +284,11 @@ def library():
             "music_ready": providers.readiness()["cloud"][-1]["ready"]}
 
 @app.post("/api/assets/{guid}/{action}")
-def asset_action(guid: str, action: str):
+def asset_action(guid: str, action: str, req: Request):
     a = DB["assets"].get(guid)
     if not a: raise HTTPException(404, "Clip not found")
+    if a.get("venue_id") and a["venue_id"] in DB["venues"]:
+        require_venue_edit(DB["venues"][a["venue_id"]], req)
     if action == "approve":
         p = convert.feed_problems(a)
         if p: raise HTTPException(400, " ".join(p))
@@ -274,12 +307,35 @@ def channel_live(cid: str, on: bool = True):
     if on and not s["ready"]: raise HTTPException(409, f"{s['name']} needs {s['needs_seconds']/60:.0f} more minutes of approved, rights-cleared clips before it can go live.")
     DB["channels"][cid] = {"live": on, "at": store.now()}; store.save(); return playlist.channel_status()[cid]
 
+class DryRunIn(BaseModel):
+    title: str = ""
+    description: str = ""
+    rights_holder: str = ""
+    rights_cleared: bool = True
+    channel: str = "partner"
+    lane: str = "commercial"
+    allow_interleave: bool = False
+    full_episode: bool = False
+    venue_id: str | None = None
+    qr_target: str | None = None
+    expires: str | None = None
+    duration: float = 60.0
+    height: int = 1080
+    has_video: bool = True
+
+@app.post("/api/library/dry-run")
+def library_dry_run(body: DryRunIn):
+    meta = body.model_dump(exclude={"duration", "height", "has_video"})
+    info = {"has_video": body.has_video, "duration": body.duration, "height": body.height}
+    problems = convert.preflight(info, meta)
+    return {"ok": not problems, "problems": problems, "max_seconds": convert.max_seconds_for(meta), "target_spec": convert.TARGET_SPEC}
+
 @app.post("/api/ingest/partner")
 async def ingest_partner(title: str = Form(...), description: str = Form(""), partner: str = Form(...), expires: str = Form(""), channel: str = Form("partner"), lane: str = Form("commercial"),
-                         interleave: bool = Form(False), rights: bool = Form(False), url: str = Form(""), seconds: int = Form(60), blocks: int = Form(1),
+                         interleave: bool = Form(False), full_episode: bool = Form(False), rights: bool = Form(False), url: str = Form(""), seconds: int = Form(60), blocks: int = Form(1),
                          file: UploadFile | None = File(None), artwork: UploadFile | None = File(None)):
     meta = {"title": title[:120], "description": description[:400] or title, "rights_holder": partner[:80], "expires": expires or None, "channel": channel if channel in playlist.all_channels() else "partner", "lane": lane,
-            "allow_interleave": interleave, "rights_cleared": rights, "rights_note": f"Confirmed at upload by {partner[:80]}", "source": "partner"}
+            "allow_interleave": interleave, "full_episode": full_episode, "rights_cleared": rights, "rights_note": f"Confirmed at upload by {partner[:80]}", "source": "partner"}
     pre = convert.preflight({"has_video": True, "duration": 60, "height": 1080}, meta)
     if pre: raise HTTPException(400, " ".join(pre))
     if url.strip():
@@ -384,9 +440,26 @@ def event(e: EventIn):
 
 @app.get("/q/{guid}")
 def scan(guid: str):
-    a = DB["assets"].get(guid)
+    a = DB["assets"].get(guid) or next((x for x in DB["assets"].values() if x.get("scan_id") == guid), None)
     if not a or not a.get("qr_target"): raise HTTPException(404)
-    store.log_event(venue_id=a.get("venue_id"), box_id="phone", asset=guid, title=a["title"], slot_type=a["slot_type"], kind="scan", daypart=None); return RedirectResponse(a["qr_target"], 302)
+    store.log_event(venue_id=a.get("venue_id"), box_id="phone", asset=a["guid"], title=a["title"], slot_type=a["slot_type"], kind="scan", daypart=None); return RedirectResponse(a["qr_target"], 302)
+
+@app.get("/api/analytics/scans")
+def analytics_scans():
+    out = {"public_base_url": convert.public_base_url() or None, "scan_tracking_enabled": bool(convert.public_base_url())}
+    for sim in (False, True):
+        ev = [e for e in store.EVENTS if e.get("simulated") == sim]
+        rows = {}
+        for e in ev:
+            r = rows.setdefault(e["asset"], {"asset": e["asset"], "venue_id": e.get("venue_id"), "title": e["title"], "slot_type": e["slot_type"], "plays": 0, "scans": 0})
+            if e["kind"] == "play": r["plays"] += 1
+            elif e["kind"] == "scan": r["scans"] += 1
+        out["simulated" if sim else "real"] = {
+            "plays": sum(e["kind"] == "play" for e in ev),
+            "scans": sum(e["kind"] == "scan" for e in ev),
+            "rows": sorted(rows.values(), key=lambda r: (-r["scans"], -r["plays"]))[:50],
+        }
+    return out
 
 @app.get("/api/venues/{vid}/report")
 def report(vid: str):
@@ -440,7 +513,40 @@ async def publish(dry_run: bool = True):
     return out
 
 @app.get("/api/readiness")
-def ready(): return providers.readiness() | {"default_engine": media.PROFILE, "llm": llm.PROFILE, "worker_token_set": bool(os.environ.get("WORKER_TOKEN"))}
+def ready():
+    ch = playlist.channel_status()
+    pub_base = convert.public_base_url()
+    venues_list = list(DB["venues"].values())
+    protected = sum(1 for v in venues_list if v.get("edit_lock"))
+    llm_miss = llm.missing()
+    return providers.readiness() | {
+        "default_engine": media.PROFILE,
+        "llm": llm.PROFILE,
+        "llm_ready": not bool(llm_miss),
+        "llm_missing": llm_miss,
+        "worker_token_set": bool(os.environ.get("WORKER_TOKEN")),
+        "target_spec": convert.TARGET_SPEC,
+        "pbs_neta_spec": convert.PBS_NETA_SPEC,
+        "channels": ch,
+        "channel_readiness": {
+            "min_seconds": playlist.READY_SECONDS,
+            "ready_channels": sum(1 for c in ch.values() if c["ready"]),
+            "total_channels": len(ch),
+        },
+        "scan_tracking": {
+            "enabled": bool(pub_base),
+            "public_base_url": pub_base or None,
+            "note": f"QR codes route through {pub_base}/q/{{id}} to count scans." if pub_base else "Set PUBLIC_BASE_URL to route QR codes through /q/{id} and count scans.",
+        },
+        "venue_protection": {
+            "protected_venues": protected,
+            "total_venues": len(venues_list),
+            "note": "Per-venue edit passcode is available in each venue window. Public views and screen feeds stay open.",
+        },
+        "retired_platforms": [
+            {"name": "Muvi One", "status": "cancelled", "date": "2026-12-20", "note": "Cancelled Dec 20, 2026; not part of the Loop TV stack."}
+        ],
+    }
 
 
 # ================================================================== Mac workers (token required)

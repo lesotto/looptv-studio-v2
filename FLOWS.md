@@ -7,3 +7,4 @@
 A. Venue window: answer questions, pack builds, approve, prompt box. B. Playlists: dayparts, inserts, screen preview.
 C. Library: partner upload, HLS slice, MRSS import, music video. D. Setup: readiness per engine, dry-run publish.
 E. Embed page. F. Mac worker claims jobs. G. pbs_clean never carries inserts.
+H. PBS/NETA separate 29.97i MXF (-24 LKFS) export & 26:46 full-episode exemption. I. Per-venue edit passcode lock & PUBLIC_BASE_URL QR scan tracking.

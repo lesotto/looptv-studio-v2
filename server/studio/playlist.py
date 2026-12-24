@@ -9,6 +9,7 @@ Hard rules, enforced here for every channel:
 import random
 from datetime import datetime, timedelta
 from .catalog import CHANNELS
+from . import convert
 from .store import DB
 
 DAYPARTS = {"morning": [6, 11], "lunch": [11, 16], "evening": [16, 24]}
@@ -95,7 +96,7 @@ def compile_manifest(venue: dict, daypart: str, minutes=30, network_only=False):
         nonlocal t
         items.append({"guid": a["guid"], "slot_type": slot, "title": a["title"], "channel": a["channel"], "duration": a["duration"],
                       "at": (start + timedelta(seconds=t)).isoformat(timespec="seconds"), "offset": round(t, 1), "media_key": a["media_key"],
-                      "thumb_key": a["thumb_key"], "qr_target": a.get("qr_target"), "venue_id": a.get("venue_id")})
+                      "thumb_key": a["thumb_key"], "qr_target": a.get("qr_target"), "qr_scan_url": convert.qr_scan_url(a["guid"], a.get("qr_target"), a.get("scan_id")), "venue_id": a.get("venue_id")})
         t += a["duration"]
     last = prev = None
     while t < minutes * 60 and len(items) < 600:

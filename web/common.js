@@ -2,10 +2,23 @@ window.LT = (() => {
   const raw = window.__API_BASE__ || '';
   const API = raw.startsWith('__PORT') ? location.origin : raw.replace(/\/$/, '');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const venueToken = (vid, tok) => {
+    const k = 'lt_vtok_' + vid;
+    try {
+      if (tok === null) { sessionStorage.removeItem(k); return ''; }
+      if (tok !== undefined) { sessionStorage.setItem(k, tok); return tok; }
+      return sessionStorage.getItem(k) || '';
+    } catch { return ''; }
+  };
   async function api(path, opts = {}) {
     const form = opts.body instanceof FormData;
+    const headers = form ? {} : { 'Content-Type': 'application/json' };
+    const m = /^\/api\/venues\/([^/?]+)/.exec(path);
+    const vtok = opts.venueToken || (m ? venueToken(m[1]) : '');
+    if (vtok) headers['X-Venue-Token'] = vtok;
+    if (opts.headers) Object.assign(headers, opts.headers);
     let res;
-    try { res = await fetch(API + path, { ...opts, body: opts.json ? JSON.stringify(opts.json) : opts.body, method: opts.method || (opts.json || form ? 'POST' : 'GET'), headers: form ? {} : { 'Content-Type': 'application/json' } }); }
+    try { res = await fetch(API + path, { ...opts, body: opts.json ? JSON.stringify(opts.json) : opts.body, method: opts.method || (opts.json || form ? 'POST' : 'GET'), headers }); }
     catch { throw new Error('The studio server did not answer. Try again in a moment.'); }
     const d = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(typeof d.detail === 'string' ? d.detail : res.status === 413 ? 'That file is too large for this preview.' : `That did not work (${res.status}).`);
@@ -58,5 +71,5 @@ window.LT = (() => {
       }, stop() { v.pause(); }
     };
   }
-  return { API, esc, api, toast, lib, mmss, SLOT, engine, run, screen };
+  return { API, esc, api, toast, lib, mmss, SLOT, engine, run, screen, venueToken };
 })();

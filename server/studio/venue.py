@@ -1,6 +1,6 @@
 """The venue window. An agent reads the venue's website, asks only what it could not find, then builds the
 venue bundle, three 30-second promos and a playlist. After that one text box does everything else."""
-import asyncio, colorsys, hashlib, io, ipaddress, json, re, socket, textwrap, time, traceback, uuid
+import asyncio, colorsys, hashlib, hmac, io, ipaddress, json, os, re, socket, textwrap, time, traceback, uuid
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
 import httpx, qrcode
@@ -13,6 +13,32 @@ from .store import DB, LIB, now
 
 RENDER = asyncio.Semaphore(1)
 MAX_QUESTIONS = 5
+
+# ------------------------------------------------------------------ per-venue edit protection
+def hash_passcode(passcode: str, salt_hex: str | None = None) -> dict:
+    salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
+    dk = hashlib.scrypt(passcode.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return {"salt": salt.hex(), "hash": dk.hex()}
+
+def set_edit_lock(v: dict, passcode: str | None) -> bool:
+    code = (passcode or "").strip()
+    if not code:
+        v.pop("edit_lock", None)
+        return False
+    if len(code) < 4:
+        raise ValueError("Use a passcode of at least 4 characters.")
+    v["edit_lock"] = hash_passcode(code)
+    return True
+
+def verify_edit_lock(v: dict, candidate: str | None) -> bool:
+    lock = v.get("edit_lock")
+    if not lock:
+        return True
+    if not candidate:
+        return False
+    check = hash_passcode(candidate, lock["salt"])
+    return hmac.compare_digest(check["hash"], lock["hash"])
+
 FACTS = ["name", "website", "type", "city", "vibe", "hours", "specials", "events", "highlights", "goal", "qr_target", "sponsor_ads", "avoid", "brand"]
 
 # ------------------------------------------------------------------ safe website reading
@@ -184,9 +210,9 @@ def qr_image(url, size, dark):
     q = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_M); q.add_data(url); q.make(fit=True)
     n = q.modules_count + 4; return q.make_image(fill_color=dark, back_color="white").convert("RGB").resize((n * max(1, round(size / n)),) * 2, Image.NEAREST)
 
-def draw_layers(promo, profile, ai_photo, tmp):
+def draw_layers(promo, profile, ai_photo, tmp, qr_url=None):
     """Two transparent overlays for the photo scenes, one full end card."""
-    W, H = 1920, 1080; deep, acc = palette(profile.get("brand") or {}); url = promo["qr_target"]; name = profile.get("name", "")
+    W, H = 1920, 1080; deep, acc = palette(profile.get("brand") or {}); url = qr_url or promo["qr_target"]; display_url = promo["qr_target"] or url; name = profile.get("name", "")
     shade = Image.new("RGBA", (W, 1)); [shade.putpixel((x, 0), (*deep, int(238 * max(0, min(1, (1250 - x) / 700))))) for x in range(W)]; shade = shade.resize((W, H))
     for n in (1, 2):
         im = Image.new("RGBA", (W, H)); im.alpha_composite(shade); d = ImageDraw.Draw(im)
@@ -214,7 +240,7 @@ def draw_layers(promo, profile, ai_photo, tmp):
     for l in ls: d.text((110, y), l, font=f, fill="white"); y += int(f.size * 1.1)
     y += 40; f, ls = _fitted(d, name, "Bold", 58, 940, 2)
     for l in ls: d.text((112, y), l, font=f, fill=acc); y += 70
-    host = urlparse(url).hostname or ""
+    host = urlparse(display_url).hostname or ""
     d.text((112, y + 14), host.removeprefix("www."), font=font("SemiBold", 38), fill=(255, 255, 255))
     im.save(tmp / "end.png")
 
@@ -224,8 +250,8 @@ def _clean_promo(p, profile):
             "cta": s("cta", 36, "Scan for more"), "vo": s("vo", 260), "image_prompt": s("image_prompt", 700, f"inviting {profile.get('type','venue')} interior, warm light"),
             "dayparts": [d for d in p.get("dayparts") or [] if d in playlist.DAYPARTS], "expires": p.get("expires") if re.fullmatch(r"\d{4}-\d\d-\d\d", str(p.get("expires"))) else None, "qr_target": profile.get("qr_target") or "https://loop.tv"}
 
-def _render(promo, profile, photo: bytes, voice: bytes | None, ai_photo, tmp):
-    draw_layers(promo, profile, ai_photo, tmp); editor.fit_cover(ImageOps.exif_transpose(Image.open(io.BytesIO(photo)))).resize((2880, 1620), Image.LANCZOS).save(tmp / "p.jpg", quality=93)
+def _render(promo, profile, photo: bytes, voice: bytes | None, ai_photo, tmp, qr_url=None):
+    draw_layers(promo, profile, ai_photo, tmp, qr_url=qr_url); editor.fit_cover(ImageOps.exif_transpose(Image.open(io.BytesIO(photo)))).resize((2880, 1620), Image.LANCZOS).save(tmp / "p.jpg", quality=93)
     # 11 + 11 + 10 seconds with two 1-second crossfades = exactly 30
     z = lambda e, x: f"zoompan=z='{e}':x='{x}':y='ih/2-(ih/zoom/2)':d=330:s=1920x1080:fps=30"
     fc = (f"[0:v]{z('1+0.00035*on','iw-iw/zoom')}[a];[1:v]format=rgba,fade=t=in:st=0.3:d=0.6:alpha=1[o1];[a][o1]overlay=0:0:shortest=1,format=yuv420p,settb=AVTB[s1];"
@@ -261,11 +287,13 @@ async def make_promo(v, raw, job, sources=()):
     if promo["vo"]:
         try: voice = await media.voice(promo["vo"], "aoede", "af_heart"); job.v["job"]["voices"] += 1
         except Exception as e: job.step("Voice", "Voice was not available, so this promo runs with music only", str(e)[:200])
+    scan_id = uuid.uuid4().hex[:10]
+    qr_url = convert.qr_scan_url(None, promo["qr_target"], scan_id=scan_id)
     async with RENDER:
         with tempfile.TemporaryDirectory() as t:
-            t = Path(t); await asyncio.to_thread(_render, promo, v["profile"], photo, voice, ai, t)
+            t = Path(t); await asyncio.to_thread(_render, promo, v["profile"], photo, voice, ai, t, qr_url)
             asset = await asyncio.to_thread(convert.convert, t / "promo.mp4", LIB, {"title": promo["title"], "description": " ".join([promo["headline"] + ".", *promo["lines"]]), "channel": "venue", "rights_holder": v["profile"]["name"],
-                "rights_cleared": True, "rights_note": "Venue-owned promo", "venue_id": v["id"], "slot_type": "venue_promo", "qr_target": promo["qr_target"], "dayparts": promo["dayparts"], "expires": promo["expires"], "ai_generated": ai, "source": "venue"})
+                "rights_cleared": True, "rights_note": "Venue-owned promo", "venue_id": v["id"], "slot_type": "venue_promo", "qr_target": promo["qr_target"], "scan_id": scan_id, "dayparts": promo["dayparts"], "expires": promo["expires"], "ai_generated": ai, "source": "venue"})
     asset["promo"] = promo; store.put_asset(asset); job.step("Editor", f"\"{promo['title']}\" is ready to watch"); return asset
 
 def write_bundle(v):

@@ -45,3 +45,10 @@ Mac engines: https://github.com/mflux-community/mflux , https://github.com/dgrau
 - Suno pricing: https://suno.com/pricing
 - Suno API status: https://www.musicbusinessworldwide.com/suno-explores-developer-api-seeking-apps-that-unlock-experiences-generative-music-makes-possible-for-the-first-time/
 - YouTube AI disclosure: https://support.google.com/youtube/blog/424874071/updates-to-ai-content-disclosure-and-labels
+
+## Broadcast & delivery profiles
+
+- **Loop TV commercial master (confirm once with Dalibor Franjkic & Marko Turkalj):** 1920x1080 progressive H.264 MP4, 30 fps, 6M video bitrate, AAC 192k / 48 kHz stereo leveled to -16 LUFS, `+faststart`, 1280x720 16:9 JPEG thumbnail, 900s cap (`EXTERNAL_VIDEO_DURATION`). Matching the Loop box profile lets finished FFmpeg clips skip re-encoding in MediaConvert.
+- **PBS / NETA broadcast master (separate source render):** 1920x1080 interlaced top-field-first (TFF) 29.97 fps (`30000/1001`) MXF (`mpeg2video` 50M `yuv422p`, `pcm_s24le` 48 kHz stereo leveled to `-24 LKFS`, TP `-2.0`). Rendered directly from the original source file via `python -m studio.convert --lane pbs_clean --full-episode --neta-mxf ...` (never re-encoded from the Loop MP4). Commercial/ad-flagged assets are refused.
+- **PBS full-episode exemption:** `pbs_clean` accepts `full_episode=true` (up to `MAX_LONG_FORM_SECONDS`, default 3600s) so 26:46 (1,606s) public-TV episodes are not rejected by the 15-minute commercial cap.
+- **Retired platforms:** Muvi One was cancelled December 20, 2026 and is not part of the Loop TV stack.

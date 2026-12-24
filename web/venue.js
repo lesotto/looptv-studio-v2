@@ -77,6 +77,21 @@ window.VenueWindow = function (root, { id, onChange } = {}) {
     root.querySelectorAll('[data-run]').forEach((b) => b.onclick = () => act(b, `/api/runs/${b.dataset.run}/approve`, 'Approved. Converting it for your screens.'));
     const all = root.querySelector('[data-all]'); if (all) all.onclick = () => run(all, async () => { for (const a of drafts) await api(`/api/assets/${a.guid}/approve`, { method: 'POST' }); toast('All approved and in your playlist.'); await refresh(true); });
     const rs = root.querySelector('[data-rescan]'); if (rs) rs.onclick = () => run(rs, async () => { v = await api(`/api/venues/${id}/rescan`, { method: 'POST' }); draw(true); });
+    const lk = root.querySelector('[data-lock]');
+    if (lk) lk.onclick = () => {
+      if (v.edit_protected && !venueToken(id)) {
+        const c = prompt('Enter this venue passcode to enable editing in this browser:');
+        if (!c) return;
+        venueToken(id, c.trim()); toast('Passcode saved for this session.'); draw(true); return;
+      }
+      const next = prompt(v.edit_protected ? 'Enter a new passcode (min 4 chars), or leave blank to remove edit lock:' : 'Set an edit passcode (min 4 chars) to protect this venue:');
+      if (next === null) return;
+      run(lk, async () => {
+        v = await api(`/api/venues/${id}/lock`, { json: { passcode: next.trim() || null, current_passcode: venueToken(id) || null } });
+        venueToken(id, next.trim() ? next.trim() : null);
+        toast(v.edit_protected ? 'Venue edit passcode updated.' : 'Venue edit lock removed.'); draw(true);
+      });
+    };
     photos();
   }
   async function loadPart() { try { const m = await api(`/api/venues/${id}/manifest?daypart=${part}`); player.set(m); const s = m.share_seconds || {}, t = m.seconds || 1;

@@ -1,9 +1,9 @@
 """LLM access for the agents. Every agent returns strict JSON.
 
 Profiles (env STUDIO_LLM):
-  preview   - Perplexity-hosted Claude via the Anthropic SDK proxy (default in the hosted demo)
-  anthropic - your own Anthropic key (ANTHROPIC_API_KEY, STUDIO_LLM_MODEL)
-  ollama    - a local model on the Mac mini through Ollama's OpenAI-compatible API
+  preview   - Hosted Claude via Anthropic SDK proxy (default in the hosted demo)
+  anthropic - Your own Anthropic key (ANTHROPIC_API_KEY, STUDIO_LLM_MODEL)
+  ollama    - A local model on the Mac mini through Ollama's OpenAI-compatible API
 """
 import base64, json, os, re
 
@@ -12,6 +12,23 @@ PROFILE = os.environ.get("STUDIO_LLM", "preview")
 MODEL = os.environ.get("STUDIO_LLM_MODEL", "claude_sonnet_5_5" if PROFILE == "preview" else
                        ("qwen3:14b" if PROFILE == "ollama" else "claude-sonnet-4-5"))
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/v1/chat/completions")
+
+
+class LLMNotConfigured(RuntimeError):
+    """Raised when the active LLM profile has no API credentials configured."""
+
+
+def missing() -> list[str]:
+    profile = os.environ.get("STUDIO_LLM", PROFILE)
+    if profile == "ollama":
+        return []
+    if profile == "anthropic":
+        return [] if os.environ.get("ANTHROPIC_API_KEY") else ["ANTHROPIC_API_KEY"]
+    # preview profile relies on an Anthropic-compatible proxy or key
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_BASE_URL"):
+        return []
+    return ["ANTHROPIC_API_KEY (with STUDIO_LLM=anthropic) or local Ollama (STUDIO_LLM=ollama)"]
+
 
 _client = None
 def _anthropic():
@@ -40,7 +57,8 @@ def _extract_json(text: str):
 async def ask_json(system: str, user: str, images: list[bytes] | None = None, max_tokens: int = 4000):
     """Send one agent turn and parse JSON. Returns (parsed, raw_text)."""
     system = system + "\n\nRespond with ONE valid JSON object only. No prose, no markdown fences."
-    if PROFILE == "ollama":
+    profile = os.environ.get("STUDIO_LLM", PROFILE)
+    if profile == "ollama":
         payload = {"model": MODEL, "messages": [{"role": "system", "content": system},
                                                   {"role": "user", "content": user}],
                    "temperature": 0.7, "response_format": {"type": "json_object"}}
@@ -50,6 +68,13 @@ async def ask_json(system: str, user: str, images: list[bytes] | None = None, ma
             r.raise_for_status()
             raw = r.json()["choices"][0]["message"]["content"]
         return _extract_json(raw), raw
+
+    miss = missing()
+    if miss:
+        raise LLMNotConfigured(
+            "AI writing agents are not connected on this server yet. "
+            "Add ANTHROPIC_API_KEY and set STUDIO_LLM=anthropic (or run locally with STUDIO_LLM=ollama)."
+        )
 
     content = []
     for img in images or []:

@@ -38,11 +38,23 @@ One prompt makes a video. One approval makes it available to every venue playlis
 | Kling, Veo, MiniMax, LTX, Gemini, Sync adapters | Request shapes tested against stand-in servers, not real accounts |
 | ElevenLabs Music adapter | Written from its docs, not tested |
 | Cloudflare R2 upload | Rehearsal only, no keys yet |
-| Docker image | Written, not built |
+| Docker image | Built and running on Vercel container runtime (with FFmpeg) |
+| PBS / NETA broadcast master export | Tested end-to-end with FFmpeg (29.97 fps interlaced TFF MXF, PCM 48 kHz, -24 LKFS) |
+| Per-venue edit passcode lock | Built and tested (opt-in per venue via `POST /api/venues/{id}/lock`, scrypt-hashed) |
 
 ## Before real venues use it
 
-1. Add venue sign-in. Anyone with a venue link can edit it today.
+1. Set a venue edit passcode in each live venue window (per-venue scrypt passcode protection is built in; full SSO/user accounts remain optional for multi-tenant scale).
 2. Confirm TV rights for every song and partner clip.
 3. Each shared channel needs one hour of approved clips before it can go live.
-4. Set a public address so scans can be counted through `/q/{id}`. Codes now go straight to the venue's page.
+4. Set `PUBLIC_BASE_URL` so QR codes route through `/q/{id}` and count scans (when unset, codes gracefully point directly to the venue's page).
+
+## Release notes (December 24, 2026)
+
+- **Convert-once hardening & dry-run preflight:** `POST /api/library/dry-run` validates metadata, ISO expiry dates, and PBS lane rules before encoding; silent video clips get silent stereo (`anullsrc`); partner artwork pads cleanly onto a 1280x720 16:9 navy matte JPEG.
+- **Separate PBS / NETA broadcast master export:** `convert.export_pbs_neta_master()` and CLI `--neta-mxf` render a separate 1920x1080 29.97 fps interlaced top-field-first MXF (`mpeg2video` 50M, `pcm_s24le` 48 kHz at `-24 LKFS`) directly from the original source file and refuse commercial/ad-flagged assets.
+- **PBS full-episode exemption:** Standard commercial clips keep the 900s (15-min) cap (pending confirmation with Dalibor Franjkic & Marko Turkalj), while `pbs_clean` supports `full_episode=true` / `--full-episode` (up to `MAX_LONG_FORM_SECONDS`, default 3600s) so 26:46 broadcast episodes pass cleanly.
+- **Public QR scan tracking & analytics:** Setting `PUBLIC_BASE_URL` routes promo QR codes through `{PUBLIC_BASE_URL}/q/{id}`, logs scans on redirect, and exposes aggregated stats at `GET /api/analytics/scans`.
+- **Per-venue edit passcode protection:** Venues can enable/change/remove an edit passcode (`POST /api/venues/{id}/lock`, verified via `X-Venue-Token`) while keeping public views, embeds, and screen feeds open.
+- **Setup & readiness upgrades:** `GET /api/readiness` and the Setup UI surface the Loop commercial target spec (with Dalibor/Marko confirmation reminder), PBS/NETA broadcast spec, 1-hour channel launch meters, `PUBLIC_BASE_URL` status, venue protection counts, and note that Muvi One was cancelled Dec 20, 2026.
+- **Graceful unconfigured-LLM errors:** `POST /api/venues` and `POST /api/autopilot` return a clear HTTP 503 with setup guidance when `ANTHROPIC_API_KEY` / Ollama are not configured, rather than a raw HTTP 500.
