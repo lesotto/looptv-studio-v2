@@ -21,7 +21,7 @@ window.LT = (() => {
   const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
   const SLOT = { content: 'Show', venue_promo: 'Your promo', network_ad: 'Sponsor ad' };
   // engine choice is shared by every view
-  const engine = () => { try { return sessionStorage.engine || ''; } catch { return ''; } };
+  let picked = ''; const engine = (e) => { if (e) picked = e; return picked; };
   async function run(btn, fn, busy) {
     const old = btn.innerHTML; btn.disabled = true; if (busy) btn.textContent = busy;
     try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = old; } }
