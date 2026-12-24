@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoopTV Studio</title>
+<meta name="description" content="An agentic content studio for LoopTV: type one prompt, and a crew of AI agents writes, directs, renders, edits, checks and packages the video.">
+<link rel="preconnect" href="https://api.fontshare.com">
+<link href="https://api.fontshare.com/v2/css?f[]=clash-grotesk@500,600&f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2213%22 fill=%22%230b0d12%22 stroke=%22%23ff5e4d%22 stroke-width=%223%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%225%22 fill=%22%23ff5e4d%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./v2.css">
+<script>window.__API_BASE__ = '__PORT_8000__';</script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg width="30" height="30" viewBox="0 0 32 32" aria-label="LoopTV Studio logo"><circle cx="16" cy="16" r="12.5" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="16" cy="16" r="5" fill="var(--onair)"/><path d="M16 3.5a12.5 12.5 0 0 1 12.5 12.5" fill="none" stroke="var(--onair)" stroke-width="2.4" stroke-linecap="round"/></svg>
+    <div><div class="brand-name">LoopTV Studio</div><div class="brand-sub">Agentic content crew</div></div>
+  </div>
+  <nav class="tabs" aria-label="Sections"><a href="#studio">Studio</a><a href="#venues">Venue window</a><a href="#playlists">Playlists</a><a href="#library">Library</a><a href="#setup">Setup</a></nav>
+  <div class="status-pill" id="statusPill"><span class="dot"></span><span id="statusText">Connecting</span></div>
+</header>
+
+<main class="wrap">
+<div id="v-studio">
+  <section class="compose" aria-label="Prompt">
+    <h1>Type one line. The crew makes the video.</h1>
+    <p class="lede">Nine agents write the script, direct the shots, write every model prompt, render, edit, check quality and package it. Approve it once and every venue playlist can play it.</p>
+    <form id="promptForm" class="prompt-box">
+      <textarea id="prompt" rows="2" maxlength="600" placeholder="A grumpy skateboarding cactus enters a pizza-tossing contest" required></textarea>
+      <div class="chips" id="chips" role="radiogroup" aria-label="Channel"></div>
+      <div class="actions">
+        <button type="submit" class="btn primary" id="makeBtn">Make it</button>
+        <button type="button" class="btn ghost" id="autoBtn" title="The Programming Director writes tonight's prompts and queues them">Autopilot: plan tonight's slate</button>
+        <label class="autocount">Song <select id="songPick"><option value="">Placeholder bed</option></select></label>
+        <label class="autocount">Pieces <select id="autoCount"><option>1</option><option>2</option><option selected>3</option><option>5</option></select></label>
+        <label class="autocount"><input type="checkbox" id="autoRun" checked> Render the slate</label>
+      </div>
+      <div class="ideas" id="ideas"></div>
+    </form>
+    <div class="slate" id="slate" hidden></div>
+  </section>
+
+  <section class="board" id="board" hidden aria-label="Current run">
+    <div class="run-head">
+      <div>
+        <div class="kicker" id="runChannel"></div>
+        <h2 id="runTitle">Working</h2>
+        <p class="muted" id="runPrompt"></p>
+      </div>
+      <div class="gens" id="gens"></div>
+    </div>
+    <ol class="stepper" id="stepper"></ol>
+
+    <div class="grid">
+      <div class="col-main">
+        <div class="panel player-panel">
+          <div class="panel-h"><span>Final cut</span><span class="muted small" id="finalMeta"></span></div>
+          <div class="player" id="player"><div class="placeholder" id="playerPh">The cut appears here when the Editor finishes.</div></div>
+        </div>
+        <div class="panel">
+          <div class="panel-h"><span>Shot board</span><span class="muted small" id="shotMeta"></span></div>
+          <div class="shots" id="shots"></div>
+        </div>
+        <div class="panel" id="qaPanel" hidden>
+          <div class="panel-h"><span>QA Inspector</span><span class="score" id="qaScore"></span></div>
+          <div id="qa"></div>
+        </div>
+        <div class="panel" id="pubPanel" hidden>
+          <div class="panel-h"><span>Publish package</span><span class="muted small">Nothing is sent until you approve</span></div>
+          <div id="pub"></div>
+        </div>
+      </div>
+      <aside class="col-side">
+        <div class="panel">
+          <div class="panel-h"><span>Producer math</span><span class="muted small">LoopTV production stack</span></div>
+          <div id="cost"><p class="muted small">The Producer prices the shot list after the Director finishes.</p></div>
+        </div>
+        <div class="panel feed-panel">
+          <div class="panel-h"><span>Agent activity</span><span class="muted small">Every prompt the system wrote</span></div>
+          <ul class="feed" id="feed"></ul>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="recent" aria-label="Recent runs">
+    <div class="panel-h"><span>Recent runs</span><span class="muted small" id="queueInfo"></span></div>
+    <div class="recent-list" id="recent"><p class="muted small">No runs yet.</p></div>
+  </section>
+
+  <footer class="foot">
+    <p>Preview renders use hosted models (Claude Sonnet for agents, Nano Banana 2 images, Veo 3.1 Fast motion, Gemini TTS), capped at 2 motion clips per run. Pick a song from the library to replace the placeholder bed. Producer math shows what the same piece costs on the LoopTV production stack.</p>
+  </footer>
+</div>
+
+<div id="v-venues" hidden>
+  <h1>A venue answers a few questions. Its screens are done.</h1>
+  <p class="lede">The agent reads the venue's website, builds three promos with scan codes and programs the day. After that, the venue types what it wants.</p>
+  <div class="chips" id="vPick"></div>
+  <div id="vWin" class="panel vpanel"></div>
+  <details class="panel" id="vShare"><summary>Put this window on a venue's own page</summary><p class="small muted">Anyone with this link can edit the venue. Venue sign-in is not built yet.</p><pre><code></code></pre><div class="actions"><button class="btn ghost sm">Copy code</button><a class="small" target="_blank" rel="noopener">Open it alone</a></div></details>
+</div>
+
+<div id="v-playlists" hidden>
+  <h1>One playlist per venue, across every channel.</h1>
+  <p class="lede">Shows, the venue's own promos and sponsor ads are woven together from a recipe. No video is ever copied.</p>
+  <p class="panel" id="plNone">No venue is set up yet. <a href="#venues/new">Add one</a>.</p>
+  <div id="plBody" hidden><div class="chips" id="plPick"></div><div class="seg" id="plParts" role="tablist"></div>
+    <div class="grid2"><div class="panel"><div class="panel-h"><span>On screen, next 60 minutes</span></div><div id="plScreen"></div><div class="legend"><span class="content">Shows</span><span class="venue_promo">Venue promos</span><span class="network_ad">Sponsor ads</span></div><div class="gens" id="plStats"></div><div class="checks" id="plChecks"></div><p class="small muted" id="plNotes"></p></div>
+    <div class="panel"><div class="panel-h"><span>Recipe</span></div><p class="small muted" id="plWhy"></p><div id="plMix"></div>
+      <div class="set"><label>Venue promo at least every <span><input type="number" id="plEvery" min="2" max="30"> minutes</span></label><label>or after <span><input type="number" id="plClips" min="1" max="20"> clips</span></label><label>Sponsor ads <input type="checkbox" id="plAds"></label><label>Lane <select id="plLane"><option value="commercial">Commercial</option><option value="pbs_clean">PBS clean, no inserts</option></select></label></div><div class="feeds" id="plFeeds"></div></div></div>
+    <div class="panel"><div class="panel-h"><span>Plays and scans</span><button class="btn ghost sm" id="plSim">Simulate one day</button></div><div id="plReport"></div></div></div>
+</div>
+
+<div id="v-library" hidden>
+  <h1>Everything converts once, then plays everywhere.</h1>
+  <p class="lede">Studio videos, partner clips, live streams, partner feeds and songs all come out as one screen-ready file with one permanent ID.</p>
+  <div class="grid3">
+    <form class="panel form" id="dpForm"><div class="panel-h"><span>Add a partner clip</span></div><label>Title<input name="title" required maxlength="120"></label><label>Short description<input name="description" maxlength="400"></label><label>Partner name<input name="partner" required maxlength="80"></label>
+      <label>Video file<input type="file" name="file" accept="video/*"></label><label>Or paste a link: MP4, live stream or feed<input name="url" id="dpUrl" inputmode="url" placeholder="https://"></label><div id="dpHls" class="two" hidden><label>Seconds per block<input type="number" name="seconds" value="60" min="10" max="900"></label><label>Blocks<input type="number" name="blocks" value="1" min="1" max="6"></label></div>
+      <label>Artwork (optional)<input type="file" name="artwork" accept="image/*"></label><div class="two"><label>End date (optional)<input type="date" name="expires"></label><label>Channel<select name="channel" id="dpCh"></select></label></div>
+      <label>Lane<select name="lane"><option value="commercial">Commercial</option><option value="pbs_clean">PBS clean</option></select></label><label class="ck"><input type="checkbox" name="interleave"> Venue promos may play around this clip</label><label class="ck"><input type="checkbox" name="rights"> We have the rights to the picture and the sound</label><button class="btn primary">Add clip</button></form>
+    <div><form class="panel form" id="trForm"><div class="panel-h"><span>Add a song</span></div><label>Song file<input type="file" name="file" accept="audio/*" required></label><label>Song title<input name="title" required maxlength="80"></label><label>Artist or character<input name="artist" required maxlength="80"></label><label>Where it came from<select name="origin"><option value="suno">Suno</option><option value="licensed">Licensed library</option><option value="original">Our own recording</option></select></label><label>Proof you can play it on venue TVs<input name="proof" required maxlength="300" placeholder="Plan and invoice, or license number"></label><button class="btn primary">Save song</button><p class="small muted" id="composeNote"></p></form></div>
+    <div><div class="panel form"><div class="panel-h"><span>Cut a music video</span></div><label>Song<select id="mvTrack"></select></label><label>Pictures from<select id="mvCh"></select></label><label>Plays at<select id="mvVenue"></select></label><label>Scan code link (optional)<input id="mvQr" inputmode="url" placeholder="https://"></label><button class="btn primary" id="mvGo">Cut to the beat</button></div><div id="lbJobs"></div></div>
+  </div>
+  <div class="row-h"><h3>Channels</h3><span class="small muted">A channel can go live at one hour of approved clips</span></div><div class="chans" id="lbCh"></div>
+  <div class="row-h"><h3>Clips</h3></div><div class="assets" id="lbAssets"></div>
+</div>
+
+<div id="v-setup" hidden>
+  <h1>Choose where videos are made.</h1>
+  <p class="lede">The crew and the workflow stay the same. Only the machines behind them change.</p>
+  <div class="grid3" id="stEngines"></div>
+  <div class="grid2 even"><div class="panel"><div class="panel-h"><span>Mac mini, local</span></div><div id="stLocal"></div></div><div class="panel"><div class="panel-h"><span>Production cloud</span></div><div id="stCloud"></div></div></div>
+  <div class="panel"><div class="panel-h"><span>Send to screens</span></div><div id="stDel"></div><div class="actions" style="margin-top:12px"><button class="btn primary" id="stDry">Rehearse</button><button class="btn ghost" id="stSend">Send to R2</button></div><div id="stPlan"></div></div>
+</div>
+</main>
+<script src="./common.js"></script>
+<script src="./app.js"></script>
+<script src="./venue.js"></script>
+<script src="./ops.js"></script>
+</body>
+</html>

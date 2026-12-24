@@ -1,0 +1,47 @@
+# Production stack and cost math
+
+Producer math in the UI prices each piece as if every non-card shot were real motion on the channel's production model, times that channel's retake ratio. Prices are December 2026 list prices.
+
+| Channel | Production video model | $/sec | Retake ratio |
+|---------|-----------------------|-------|--------------|
+| SkyLoop | Veo 3.1 Lite (Vertex AI) | 0.05 | 2.0 |
+| Air Time | Kling 3.0 | 0.112 | 4.0 |
+| Loopy Town | MiniMax H3-Lite 768P (+ lipsync-2 $0.05/s) | 0.04 | 2.5 |
+| Brain Freeze | LTX-2.3 Fast | 0.06 | 2.0 |
+| Synth Stage | Kling 3.0 (+ sync-3 $0.133/s) | 0.112 | 3.0 |
+
+Other inputs: FLUX Klein API images $0.009 each ($0 on Mac mini), Kokoro voices $0 locally, Suno Premier $24/month for 60 downloads (about $0.40 per song).
+
+## Production adapters (STUDIO_MEDIA=cloud)
+
+Code is in `server/studio/providers.py`. Each needs a key in `.env` and one paid test clip (`./run.sh doctor`) before use.
+
+| Engine | Key | API docs |
+|---|---|---|
+| Kling 3.0 | KLING_API_KEY | https://kling.ai/document-api/api/video/3-0-omni/image-to-video.md |
+| Veo 3.1 Lite | GOOGLE_CLOUD_PROJECT | https://ai.google.dev/gemini-api/docs/veo |
+| MiniMax H3-Lite | MINIMAX_API_KEY | https://platform.minimax.io/docs/guides/video-generation |
+| LTX-2.3 Fast | LTX_API_KEY | https://docs.ltx.io/api-documentation/api-reference/async-video-generation/get-job-status |
+| Gemini image | GEMINI_API_KEY | https://ai.google.dev/gemini-api/docs/image-generation |
+| Sync lip-sync | SYNC_API_KEY | https://docs.sync.so/api-reference/api/generate-api/get |
+| ElevenLabs Music | ELEVENLABS_API_KEY and ELEVENLABS_TV_LICENSE | https://elevenlabs.io/eleven-music-api (self-serve plans exclude film, TV and radio) |
+
+Mac engines: https://github.com/mflux-community/mflux , https://github.com/dgrauet/ltx-2-mlx , https://github.com/hexgrad/kokoro
+
+## Storage layout sent to R2
+
+`public/media/{lane}/{id}.mp4`, `public/thumbs/{lane}/{id}.jpg`, `public/feeds/{channel}.xml`, `venues/{id}/{morning|lunch|evening}.xml`, `venues/{id}/manifest-*.json`, `venues/{id}/agentready_profile.json`, `venues/{id}/recipe.json`
+
+## Sources
+
+- Video API pricing: https://ltx.io/blog/video-generation-api-pricing
+- Kling 3.0 API: https://dev.runway.com/learn/kling-3-0-api
+- MiniMax H3: https://www.minimax.io/news/minimax-h3-open-source
+- Sync Labs models: https://sync.so/docs/models/lipsync
+- Image API pricing: https://metaprompt.ai/posts/cheapest-image-generation-apis-per-image
+- LTX on Mac: https://ltx.io/blog/how-to-run-ltx-on-a-mac
+- M4 Pro benchmarks: https://phosphene.video/benchmarks/m4-pro/
+- Local image generation on Apple Silicon: https://blog.akshayworks.com/posts/running-image-gen-locally-apple-silicon
+- Suno pricing: https://suno.com/pricing
+- Suno API status: https://www.musicbusinessworldwide.com/suno-explores-developer-api-seeking-apps-that-unlock-experiences-generative-music-makes-possible-for-the-first-time/
+- YouTube AI disclosure: https://support.google.com/youtube/blog/424874071/updates-to-ai-content-disclosure-and-labels

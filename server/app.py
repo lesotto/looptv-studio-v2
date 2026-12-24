@@ -1,0 +1,475 @@
+"""LoopTV Studio API. Run: python app.py  (port 8000)"""
+import asyncio, base64, hmac, json, os, shutil, tempfile, time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import RedirectResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from studio import pipeline
+from studio.catalog import CHANNELS, CHARACTERS, LIMITS, PREVIEW_STACK, VIDEO_MODELS, OTHER_PRICES
+from studio import media, llm, convert, ingest, playlist, providers, store, venue
+from studio.store import DB, LIB
+
+
+async def rescan_loop():
+    """Optional: re-read venue websites every RESCAN_HOURS and draft promos for anything new. Off by default."""
+    h = float(os.environ.get("RESCAN_HOURS", 0))
+    while h:
+        await asyncio.sleep(h * 3600)
+        for v in list(DB["venues"].values()):
+            if v["status"] == "live" and v["profile"].get("website") and not v.get("sample"): await venue.rescan(v)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    pipeline.load_runs()
+    for v in DB["venues"].values():
+        if (v.get("job") or {}).get("status") == "running":
+            v["job"].update(status="failed", error="The server restarted. Try again.")
+            if v["status"] == "building": v["status"] = "ready_to_build"
+    for r in list(pipeline.RUNS.values()):  # finish conversions a restart interrupted
+        if r["status"] == "approved" and not r.get("asset_guid"): convert_run(r)
+    tasks = [asyncio.create_task(pipeline.worker()), asyncio.create_task(rescan_loop())]
+    yield
+    for t in tasks: t.cancel()
+
+app = FastAPI(title="LoopTV Studio", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.mount("/media", StaticFiles(directory=str(pipeline.RUNS_DIR)), name="media")
+app.mount("/characters", StaticFiles(directory=str(pipeline.CHAR_DIR)), name="characters")
+app.mount("/library", StaticFiles(directory=str(LIB)), name="library")
+
+
+class RunIn(BaseModel):
+    prompt: str
+    channel: str | None = None
+    engine: str | None = None
+    track_id: str | None = None
+
+class AutoIn(BaseModel):
+    count: int = 3
+    run: bool = True
+    engine: str | None = None
+
+
+def summary(r):
+    return {k: r.get(k) for k in ("id", "prompt", "status", "created", "source", "engine", "venue_id", "asset_guid", "slate_id", "current_stage",
+                                   "thumbnail", "approved", "error")} | {
+        "title": (r.get("brief") or {}).get("title"),
+        "channel": (r.get("brief") or {}).get("channel_id") or r.get("channel_hint")}
+
+
+def engines():
+    return [{"id": k, "name": n, "missing": media.missing(k)} for k, n in media.ENGINES.items() if k != "mock" or media.PROFILE == "mock"]
+
+def need_engine(name, channel=None):
+    name = name or media.PROFILE
+    if name not in media.ENGINES: raise HTTPException(400, "Unknown render engine")
+    miss = media.missing(name, channel)
+    if miss: raise HTTPException(409, f"{media.ENGINES[name]} is not ready yet. " + " | ".join(miss))
+    return name
+
+
+@app.get("/api/catalog")
+def catalog():
+    return {"channels": CHANNELS, "characters": CHARACTERS, "limits": LIMITS, "preview_stack": PREVIEW_STACK,
+            "video_models": VIDEO_MODELS, "other_prices": OTHER_PRICES, "stages": pipeline.STAGES,
+            "stage_labels": pipeline.STAGE_LABELS, "profiles": {"llm": llm.PROFILE, "media": media.PROFILE}, "engines": engines(),
+            "tracks": list(DB["tracks"].values()), "venues": [{"id": v["id"], "name": v["profile"]["name"], "sample": v["sample"], "status": v["status"]} for v in DB["venues"].values()]}
+
+
+@app.post("/api/runs")
+def create_run(body: RunIn):
+    p = body.prompt.strip()
+    if not p:
+        raise HTTPException(400, "Prompt is empty")
+    if len(p) > 600:
+        raise HTTPException(400, "Prompt is too long (600 characters max)")
+    if len(pipeline.QUEUE) >= 6:
+        raise HTTPException(429, "The render queue is full. Try again after the current runs finish.")
+    ch = body.channel if body.channel in CHANNELS else None
+    eng = need_engine(body.engine, ch)
+    if body.track_id and body.track_id not in DB["tracks"]: raise HTTPException(400, "That song is not in the library")
+    r = pipeline.enqueue(p, ch, engine=eng, track_id=body.track_id)
+    return summary(r) | {"queue_position": len(pipeline.QUEUE)}
+
+
+@app.get("/api/runs")
+def list_runs():
+    runs = sorted(pipeline.RUNS.values(), key=lambda r: r["created"], reverse=True)[:30]
+    return {"runs": [summary(r) for r in runs], "queue": list(pipeline.QUEUE),
+            "busy": pipeline.RUN_LOCK.locked(), "slates": list(pipeline.SLATES.values())[-5:]}
+
+
+@app.get("/api/runs/{rid}")
+def get_run(rid: str):
+    r = pipeline.RUNS.get(rid)
+    if not r:
+        raise HTTPException(404, "Run not found")
+    pos = pipeline.QUEUE.index(rid) + 1 if rid in pipeline.QUEUE else 0
+    return r | {"queue_position": pos}
+
+
+def convert_run(r):
+    rid = r["id"]
+    run = pipeline.Run(r)
+    run.log("publisher", "Approved. Converting once for every screen.")
+    async def go(j):
+        d = pipeline.RUNS_DIR / rid
+        art = d / "thumbnail.jpg"
+        a = await ingest._one(j, d / "final.mp4", pipeline.asset_meta(r), artwork=art if art.exists() else None)
+        r["asset_guid"] = a["guid"]
+        run.log("publisher", "In the library" + (" for this venue only" if r.get("venue_id") else " and available to every venue playlist"), {"guid": a["guid"]}, kind="output")
+    return ingest.start("Convert once", go)
+
+
+@app.post("/api/runs/{rid}/approve")
+async def approve(rid: str):
+    r = pipeline.RUNS.get(rid)
+    if not r:
+        raise HTTPException(404, "Run not found")
+    if r["status"] != "awaiting_approval":
+        raise HTTPException(400, "Only finished runs can be approved")
+    r["approved"] = True; r["status"] = "approved"
+    return summary(r) | {"job": convert_run(r)}
+
+
+@app.post("/api/autopilot")
+async def autopilot(body: AutoIn):
+    if len(pipeline.QUEUE) >= 3:
+        raise HTTPException(429, "A slate is already in the queue.")
+    try:
+        if body.run: need_engine(body.engine)
+        return await pipeline.plan_slate(body.count, body.run, body.engine)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(500, f"Programming Director failed: {e}")
+
+
+# ================================================================== venue window
+class VenueIn(BaseModel):
+    name: str
+    website: str = ""
+
+class TextIn(BaseModel):
+    text: str
+    engine: str | None = None
+
+class PatchIn(BaseModel):
+    recipe: dict | None = None
+    profile: dict | None = None
+
+class EngineIn(BaseModel):
+    engine: str | None = None
+
+
+def V(vid):
+    v = DB["venues"].get(vid)
+    if not v: raise HTTPException(404, "Venue not found")
+    return v
+
+def idle(v):
+    if (v.get("job") or {}).get("status") == "running": raise HTTPException(409, "Your last request is still being made. It will be done shortly.")
+
+def bg(coro):
+    t = asyncio.create_task(coro); TASKS.add(t); t.add_done_callback(TASKS.discard)
+TASKS = set()
+
+def venue_view(v):
+    mine = sorted((a for a in DB["assets"].values() if a.get("venue_id") == v["id"] and a["status"] != "stopped"), key=lambda a: a["published"], reverse=True)
+    shows = [summary(r) | {"final": r.get("final")} for r in (pipeline.RUNS.get(x) for x in v.get("shows", [])) if r and not r.get("asset_guid")]
+    return {k: x for k, x in v.items() if k != "site_hash"} | {"assets": mine, "shows": shows, "channels": playlist.channel_status()}
+
+
+@app.post("/api/venues")
+async def create_venue(body: VenueIn):
+    n = body.name.strip()
+    if not 2 <= len(n) <= 80: raise HTTPException(400, "Add your venue's name")
+    if body.website.strip():
+        try: await asyncio.to_thread(venue.public_url, body.website)
+        except ValueError as e: raise HTTPException(400, str(e))
+    if len(DB["venues"]) >= 500: raise HTTPException(429, "Venue limit reached on this server")
+    return venue_view(await venue.new_venue(n, body.website.strip()))
+
+@app.get("/api/venues/{vid}")
+def get_venue(vid: str): return venue_view(V(vid))
+
+@app.post("/api/venues/{vid}/answer")
+async def answer(vid: str, body: TextIn):
+    v = V(vid)
+    if v["status"] != "asking" or not body.text.strip(): raise HTTPException(400, "There is no open question")
+    await venue.answer(v, body.text.strip()); return venue_view(v)
+
+@app.post("/api/venues/{vid}/skip")
+async def skip(vid: str):
+    v = V(vid); v["question"], v["status"] = None, "ready_to_build"; store.save(); return venue_view(v)
+
+@app.post("/api/venues/{vid}/build")
+async def build(vid: str, body: EngineIn):
+    v = V(vid); idle(v); eng = need_engine(body.engine); bg(venue.build(v, eng)); await asyncio.sleep(0.05); return venue_view(v)
+
+@app.post("/api/venues/{vid}/ask")
+async def ask(vid: str, body: TextIn):
+    v = V(vid); idle(v)
+    if not body.text.strip(): raise HTTPException(400, "Type what you want on your screens")
+    if len(pipeline.QUEUE) >= 6: raise HTTPException(429, "The studio queue is full. Try again shortly.")
+    eng = need_engine(body.engine); bg(venue.ask(v, body.text.strip(), eng, pipeline.enqueue)); await asyncio.sleep(0.05); return venue_view(v)
+
+@app.post("/api/venues/{vid}/rescan")
+async def rescan(vid: str):
+    v = V(vid); idle(v)
+    if not v["profile"].get("website"): raise HTTPException(400, "Add a website first")
+    bg(venue.rescan(v)); await asyncio.sleep(0.05); return venue_view(v)
+
+@app.patch("/api/venues/{vid}")
+def patch_venue(vid: str, body: PatchIn):
+    v = V(vid)
+    if body.recipe is not None: v["recipe"] = playlist.clean_recipe(v["recipe"] | body.recipe)
+    if body.profile is not None: v["profile"] = venue.merge_profile(v["profile"], body.profile)
+    venue.write_bundle(v); store.save(); return venue_view(v)
+
+@app.post("/api/venues/{vid}/photo")
+async def photo(vid: str, file: UploadFile = File(...)):
+    v = V(vid); b = await file.read(15_000_001)
+    if len(b) > 15_000_000: raise HTTPException(400, "Use a photo under 15 MB")
+    from PIL import Image, ImageOps
+    import io
+    try: im = ImageOps.exif_transpose(Image.open(io.BytesIO(b))).convert("RGB")
+    except Exception: raise HTTPException(400, "That file is not a photo. Use a JPG or PNG.")
+    if im.width < 800: raise HTTPException(400, "That photo is too small for a TV. Use one at least 800 pixels wide.")
+    im.thumbnail((3000, 3000)); d = LIB / "venues" / vid / "photos"; d.mkdir(parents=True, exist_ok=True)
+    k = f"venues/{vid}/photos/{int(time.time()*1000)}.jpg"; im.save(LIB / k, quality=92); v["photos"].append(k); store.save(); return venue_view(v)
+
+
+# ================================================================== library
+@app.get("/api/library")
+def library():
+    return {"assets": sorted(DB["assets"].values(), key=lambda a: a["published"], reverse=True), "channels": playlist.channel_status(),
+            "tracks": list(DB["tracks"].values()), "jobs": [ingest.public(j) for j in list(ingest.JOBS.values())[-6:]][::-1], "r2_missing": convert.r2_missing(),
+            "music_ready": providers.readiness()["cloud"][-1]["ready"]}
+
+@app.post("/api/assets/{guid}/{action}")
+def asset_action(guid: str, action: str):
+    a = DB["assets"].get(guid)
+    if not a: raise HTTPException(404, "Clip not found")
+    if action == "approve":
+        p = convert.feed_problems(a)
+        if p: raise HTTPException(400, " ".join(p))
+        a["status"] = "approved"
+    elif action == "stop": a["status"] = "stopped"
+    else: raise HTTPException(404, "Unknown action")
+    store.save()
+    for v in DB["venues"].values():
+        if v["status"] == "live": venue.write_bundle(v)
+    return a
+
+@app.post("/api/channels/{cid}/live")
+def channel_live(cid: str, on: bool = True):
+    s = playlist.channel_status().get(cid)
+    if not s: raise HTTPException(404, "Channel not found")
+    if on and not s["ready"]: raise HTTPException(409, f"{s['name']} needs {s['needs_seconds']/60:.0f} more minutes of approved, rights-cleared clips before it can go live.")
+    DB["channels"][cid] = {"live": on, "at": store.now()}; store.save(); return playlist.channel_status()[cid]
+
+@app.post("/api/ingest/partner")
+async def ingest_partner(title: str = Form(...), description: str = Form(""), partner: str = Form(...), expires: str = Form(""), channel: str = Form("partner"), lane: str = Form("commercial"),
+                         interleave: bool = Form(False), rights: bool = Form(False), url: str = Form(""), seconds: int = Form(60), blocks: int = Form(1),
+                         file: UploadFile | None = File(None), artwork: UploadFile | None = File(None)):
+    meta = {"title": title[:120], "description": description[:400] or title, "rights_holder": partner[:80], "expires": expires or None, "channel": channel if channel in playlist.all_channels() else "partner", "lane": lane,
+            "allow_interleave": interleave, "rights_cleared": rights, "rights_note": f"Confirmed at upload by {partner[:80]}", "source": "partner"}
+    pre = convert.preflight({"has_video": True, "duration": 60, "height": 1080}, meta)
+    if pre: raise HTTPException(400, " ".join(pre))
+    if url.strip():
+        u = url.strip()
+        try: u = await asyncio.to_thread(venue.public_url, u)
+        except ValueError as e: raise HTTPException(400, str(e).replace("website", "link"))
+        if u.split("?")[0].lower().endswith((".xml", ".rss", "/feed", "/mrss")): return ingest.from_feed(u, meta)
+        return ingest.from_url(u, meta, seconds, blocks)
+    if not file or not file.filename: raise HTTPException(400, "Choose a video file or paste a link")
+    tmp = Path(tempfile.mkdtemp(prefix="drop_")); src = await spool(file, tmp / "in.bin"); art = await spool(artwork, tmp / "art.bin") if artwork and artwork.filename else None
+    async def go(j):
+        try: ingest.step(j, "Checking the clip"); await ingest._one(j, src, meta, artwork=art)
+        finally: shutil.rmtree(tmp, ignore_errors=True)
+    return ingest.start(f"Partner clip: {title}", go)
+
+async def spool(f, dest):
+    n = 0
+    with open(dest, "wb") as o:
+        while b := await f.read(1 << 20):
+            n += len(b)
+            if n > ingest.MAX_BYTES: raise HTTPException(413, "That file is over 600 MB. Send a smaller MP4.")
+            o.write(b)
+    return dest
+
+@app.post("/api/tracks")
+async def tracks(title: str = Form(...), artist: str = Form(...), proof: str = Form(...), origin: str = Form("suno"), file: UploadFile = File(...)):
+    with tempfile.TemporaryDirectory() as t:
+        src = await spool(file, Path(t, "song"))
+        try: return await asyncio.to_thread(ingest.add_track, src, title.strip(), artist.strip(), proof, origin)
+        except convert.Rejected as e: raise HTTPException(400, str(e))
+
+class ComposeIn(BaseModel):
+    prompt: str
+    title: str
+    seconds: int = 60
+
+@app.post("/api/tracks/compose")
+async def compose(body: ComposeIn):
+    if not providers.readiness()["cloud"][-1]["ready"]: raise HTTPException(409, "Composing needs ELEVENLABS_API_KEY and a confirmed license that covers TV. You can upload a Suno or licensed song now.")
+    b = await providers.eleven_music(body.prompt, body.seconds)
+    with tempfile.TemporaryDirectory() as t:
+        p = Path(t, "s.mp3"); p.write_bytes(b); return await asyncio.to_thread(ingest.add_track, p, body.title, "Loop TV Originals", "ElevenLabs Enterprise license, confirmed in settings", "elevenlabs")
+
+class MusicIn(BaseModel):
+    track_id: str
+    channel: str | None = None
+    venue_id: str | None = None
+    qr: str | None = None
+
+@app.post("/api/music-video")
+async def music_video(body: MusicIn):
+    t = DB["tracks"].get(body.track_id)
+    if not t: raise HTTPException(404, "Song not found")
+    if body.venue_id: V(body.venue_id)
+    if body.qr and not body.qr.startswith(("http://", "https://")): raise HTTPException(400, "The scan link must be a web address")
+    return ingest.music_video(t, body.channel, body.venue_id, body.qr)
+
+@app.get("/api/jobs/{jid}")
+def job(jid: str):
+    if jid not in ingest.JOBS: raise HTTPException(404, "Job not found")
+    return ingest.public(ingest.JOBS[jid])
+
+
+# ================================================================== playlists, feeds, proof of play
+@app.get("/api/venues/{vid}/manifest")
+def manifest(vid: str, daypart: str = "lunch", minutes: int = 30, network: bool = False):
+    v = V(vid)
+    if daypart not in playlist.DAYPARTS: raise HTTPException(400, "Daypart must be morning, lunch or evening")
+    m = playlist.compile_manifest(v, daypart, max(5, min(minutes, 720)), network); return m | {"problems": playlist.verify_manifest(m, v)}
+
+def base(req: Request): return os.environ.get("R2_PUBLIC_BASE_URL", "").rstrip("/") or str(req.base_url).rstrip("/") + "/library"
+
+def venue_xml(v, m, b):
+    items = [DB["assets"][i["guid"]] | {"guid": f"{i['guid']}-{n:04d}", "slot_type": i["slot_type"]} for n, i in enumerate(m["items"])]
+    return convert.build_feed(items, f"{v['profile']['name']} {m['daypart']}", b)
+
+@app.get("/feeds/venue/{vid}.xml")
+def venue_feed(vid: str, req: Request, daypart: str = "lunch", minutes: int = 60):
+    """The play order as MRSS. Repeats get a sequence suffix so players keep every slot."""
+    v = V(vid); m = playlist.compile_manifest(v, daypart if daypart in playlist.DAYPARTS else "lunch", max(5, min(minutes, 720)))
+    if playlist.verify_manifest(m, v): raise HTTPException(409, "This playlist did not pass its checks")
+    return Response(venue_xml(v, m, base(req)), media_type="application/rss+xml")
+
+@app.get("/feeds/channel/{cid}.xml")
+def channel_feed(cid: str, req: Request):
+    items = [a for a in DB["assets"].values() if a["channel"] == cid and a["slot_type"] == "content" and not a.get("venue_id") and playlist.alive(a)]
+    return Response(convert.build_feed(items, playlist.channel_name(cid), base(req)), media_type="application/rss+xml")
+
+class EventIn(BaseModel):
+    venue_id: str
+    asset: str
+    slot_type: str
+    kind: str = "play"
+    box_id: str = "preview"
+    daypart: str | None = None
+
+@app.post("/api/events")
+def event(e: EventIn):
+    v = V(e.venue_id); a = DB["assets"].get(e.asset)
+    if not a or a.get("venue_id") not in (None, v["id"]) or e.kind not in ("play", "scan") or e.slot_type not in ("content", "venue_promo", "network_ad"): raise HTTPException(400, "Unknown event")
+    store.log_event(**e.model_dump(), title=a["title"]); return {"ok": True}
+
+@app.get("/q/{guid}")
+def scan(guid: str):
+    a = DB["assets"].get(guid)
+    if not a or not a.get("qr_target"): raise HTTPException(404)
+    store.log_event(venue_id=a.get("venue_id"), box_id="phone", asset=guid, title=a["title"], slot_type=a["slot_type"], kind="scan", daypart=None); return RedirectResponse(a["qr_target"], 302)
+
+@app.get("/api/venues/{vid}/report")
+def report(vid: str):
+    V(vid); out = {}
+    for sim in (False, True):
+        ev = [e for e in store.EVENTS if e["venue_id"] == vid and e["simulated"] == sim]; rows = {}
+        for e in ev:
+            r = rows.setdefault(e["asset"], {"title": e["title"], "slot_type": e["slot_type"], "play": 0, "scan": 0}); r[e["kind"]] += 1
+        out["simulated" if sim else "real"] = {"plays": sum(e["kind"] == "play" for e in ev), "scans": sum(e["kind"] == "scan" for e in ev), "rows": sorted(rows.values(), key=lambda r: (r["slot_type"] == "content", -r["play"]))[:20]}
+    return out
+
+@app.post("/api/venues/{vid}/simulate")
+def simulate(vid: str):
+    v = V(vid); store.clear_simulated(vid); evs = []
+    playlist.simulate_day(v, lambda **e: evs.append(e))
+    with store._ev.open("a") as f: f.write("".join(json.dumps(e) + "\n" for e in evs))
+    store.EVENTS.extend(evs); return report(vid)
+
+
+# ================================================================== going live
+def publish_plan(vid=None):
+    """Exactly what would be uploaded. Only approved items, only live channels, plus venue folders."""
+    st = playlist.channel_status(); files = []; feeds = {}
+    for a in DB["assets"].values():
+        if not playlist.alive(a) or a.get("sample"): continue
+        if a.get("venue_id"):
+            if (vid and a["venue_id"] != vid) or DB["venues"].get(a["venue_id"], {}).get("sample"): continue
+        elif a["slot_type"] == "content":
+            if not st[a["channel"]]["live"]: continue
+            feeds.setdefault(a["channel"], []).append(a)
+        files += [(LIB / a["media_key"], a["media_key"], "video/mp4"), (LIB / a["thumb_key"], a["thumb_key"], "image/jpeg")]
+    b = os.environ.get("R2_PUBLIC_BASE_URL", "https://media.example.com").rstrip("/")
+    for c, items in feeds.items(): files.append((convert.build_feed(items, playlist.channel_name(c), b), f"public/feeds/{c}.xml", "application/rss+xml"))
+    for v in DB["venues"].values():
+        if v["sample"] or v["status"] != "live" or (vid and v["id"] != vid): continue
+        for dp in playlist.DAYPARTS:
+            m = playlist.compile_manifest(v, dp, 60, network_only=True)
+            if m["items"] and not playlist.verify_manifest(m, v): files += [(json.dumps(m).encode(), f"venues/{v['id']}/manifest-{dp}.json", "application/json"), (venue_xml(v, m, b), f"venues/{v['id']}/{dp}.xml", "application/rss+xml")]
+        d = LIB / "venues" / v["id"]
+        for n, ct in (("agentready_profile.json", "application/json"), ("llms.txt", "text/plain"), ("recipe.json", "application/json")):
+            if (d / n).exists(): files.append(((d / n).read_bytes(), f"venues/{v['id']}/{n}", ct))
+    return files
+
+@app.post("/api/publish")
+async def publish(dry_run: bool = True):
+    files = publish_plan(); miss = convert.r2_missing(); st = playlist.channel_status()
+    out = {"files": [{"key": k, "bytes": len(s) if isinstance(s, bytes) else s.stat().st_size} for s, k, _ in files], "missing": miss, "dry_run": dry_run or bool(miss),
+           "channels_live": [s["name"] for s in st.values() if s["live"]]}
+    if not dry_run and miss: raise HTTPException(409, "Nothing was sent. Cloudflare R2 needs: " + ", ".join(miss))
+    if not dry_run: out["uploaded"] = await asyncio.to_thread(convert.push_r2, files)
+    return out
+
+@app.get("/api/readiness")
+def ready(): return providers.readiness() | {"default_engine": media.PROFILE, "llm": llm.PROFILE, "worker_token_set": bool(os.environ.get("WORKER_TOKEN"))}
+
+
+# ================================================================== Mac workers (token required)
+def worker_auth(req: Request):
+    t = os.environ.get("WORKER_TOKEN")
+    if not t or not hmac.compare_digest(req.headers.get("x-worker-token", ""), t): raise HTTPException(401, "Worker token required")
+
+@app.post("/api/worker/claim")
+async def claim(req: Request):
+    worker_auth(req); b = await req.json(); providers.WORKERS[b["name"]] = {"seen": time.time(), "tools": b["tools"]}
+    if b.get("beat"): return {}
+    for j in providers.JOBS.values():
+        w = providers.WORKERS.get(j["worker"])
+        if j["kind"].split("_")[0] in b["tools"] and (not j["worker"] or not w or time.time() - w["seen"] > 60):
+            j["worker"] = b["name"]; return {"job": {k: j[k] for k in ("id", "kind", "args", "files")}}
+    return {"job": None}
+
+@app.post("/api/worker/{jid}/done")
+async def worker_done(jid: str, req: Request):
+    worker_auth(req); b = await req.json(); j = providers.JOBS.get(jid)
+    if j and not j["fut"].done():
+        if b["ok"]: j["fut"].set_result(base64.b64decode(b["data"]))
+        else: j["fut"].set_exception(RuntimeError(b["error"]))
+    return {"ok": True}
+
+
+if os.environ.get("STUDIO_WEB"):  # self-hosted: one process serves the app too
+    app.mount("/", StaticFiles(directory=str(Path(__file__).resolve().parent.parent / "web"), html=True), name="web")
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))

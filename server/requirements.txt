@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+anthropic
+httpx
+pillow
+pydantic
+python-multipart
+numpy
+qrcode
+beautifulsoup4
+boto3

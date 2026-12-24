@@ -1,0 +1,10 @@
+__pycache__/
+.pytest_cache/
+.venv/
+.env
+data/
+server/data/
+server/library/
+server/runs/
+server/doctor_out/
+*.log

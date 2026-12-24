@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>My Loop screens</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2213%22 fill=%22%230b0d12%22 stroke=%22%23ff5e4d%22 stroke-width=%223%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%225%22 fill=%22%23ff5e4d%22/%3E%3C/svg%3E">
+<link href="https://api.fontshare.com/v2/css?f[]=clash-grotesk@500,600&f[]=satoshi@400,500,700&display=swap" rel="stylesheet"><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./v2.css">
+<script>window.__API_BASE__ = '__PORT_8000__';</script></head>
+<body class="embed"><main class="wrap" id="root"></main><p class="small muted embed-foot">Powered by Loop TV Studio. Drafts play only after you approve them.</p>
+<script src="./common.js"></script><script src="./venue.js"></script>
+<script>const q = new URLSearchParams(location.search); VenueWindow(document.getElementById('root'), { id: q.get('venue'), onChange: (v) => { if (!q.get('venue')) { q.set('venue', v.id); history.replaceState(null, '', '?' + q); } } });</script></body></html>
