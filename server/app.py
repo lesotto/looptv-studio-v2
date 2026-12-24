@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from studio import pipeline
 from studio.catalog import CHANNELS, CHARACTERS, LIMITS, PREVIEW_STACK, VIDEO_MODELS, OTHER_PRICES
-from studio import media, llm, convert, ingest, playlist, providers, store, venue, channels
+from studio import media, llm, convert, ingest, playlist, providers, store, venue, channels, storage, xml_loader, workflows
 from studio.store import DB, LIB
 
 
@@ -332,10 +332,12 @@ def library_dry_run(body: DryRunIn):
     return {"ok": not problems, "problems": problems, "max_seconds": convert.max_seconds_for(meta), "target_spec": convert.TARGET_SPEC}
 
 @app.post("/api/ingest/partner")
-async def ingest_partner(title: str = Form(...), description: str = Form(""), partner: str = Form(...), expires: str = Form(""), channel: str = Form("partner"), lane: str = Form("commercial"),
+async def ingest_partner(req: Request, title: str = Form(...), description: str = Form(""), partner: str = Form(...), expires: str = Form(""), channel: str = Form("partner"), lane: str = Form("commercial"),
                          interleave: bool = Form(False), full_episode: bool = Form(False), rights: bool = Form(False), url: str = Form(""), seconds: int = Form(60), blocks: int = Form(1),
-                         file: UploadFile | None = File(None), artwork: UploadFile | None = File(None)):
-    meta = {"title": title[:120], "description": description[:400] or title, "rights_holder": partner[:80], "expires": expires or None, "channel": channel if channel in playlist.all_channels() else "partner", "lane": lane,
+                         operator: str = Form(""), file: UploadFile | None = File(None), artwork: UploadFile | None = File(None)):
+    actor = operator.strip() or req.headers.get("x-operator") or partner[:80]
+    ch_target = channel if (channel in playlist.all_channels() or channel in channels.registry()) else "partner"
+    meta = {"title": title[:120], "description": description[:400] or title, "rights_holder": partner[:80], "expires": expires or None, "channel": ch_target, "lane": lane, "uploaded_by": actor,
             "allow_interleave": interleave, "full_episode": full_episode, "rights_cleared": rights, "rights_note": f"Confirmed at upload by {partner[:80]}", "source": "partner"}
     pre = convert.preflight({"has_video": True, "duration": 60, "height": 1080}, meta)
     if pre: raise HTTPException(400, " ".join(pre))
@@ -343,6 +345,7 @@ async def ingest_partner(title: str = Form(...), description: str = Form(""), pa
         u = url.strip()
         try: u = await asyncio.to_thread(venue.public_url, u)
         except ValueError as e: raise HTTPException(400, str(e).replace("website", "link"))
+        workflows.log_audit(actor, "partner_url_ingest", ch_target, f"Queued URL/feed ingest for {title[:80]} into {ch_target}", {"url": u[:200]})
         if u.split("?")[0].lower().endswith((".xml", ".rss", "/feed", "/mrss")): return ingest.from_feed(u, meta)
         return ingest.from_url(u, meta, seconds, blocks)
     if not file or not file.filename: raise HTTPException(400, "Choose a video file or paste a link")
@@ -350,6 +353,7 @@ async def ingest_partner(title: str = Form(...), description: str = Form(""), pa
     async def go(j):
         try: ingest.step(j, "Checking the clip"); await ingest._one(j, src, meta, artwork=art)
         finally: shutil.rmtree(tmp, ignore_errors=True)
+    workflows.log_audit(actor, "partner_upload", ch_target, f"Uploaded clip \"{title[:80]}\" for {ch_target} ({lane})", {"partner": partner[:80], "lane": lane, "full_episode": full_episode})
     return ingest.start(f"Partner clip: {title}", go)
 
 async def spool(f, dest):
@@ -603,18 +607,128 @@ def patch_channel(cid: str, body: ChannelIn):
     except channels.ChannelError as e: raise HTTPException(400, str(e))
 
 @app.post("/api/channels/{cid}/add-to-playlist")
-def add_channel_to_playlist(cid: str, body: AddToPlaylistIn):
+def add_channel_to_playlist(cid: str, body: AddToPlaylistIn, req: Request):
     if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
     v = V(body.venue_id)
     try: channels.add_to_playlist(cid, v, body.daypart, body.weight)
     except channels.ChannelError as e: raise HTTPException(409 if "lane" in str(e) else 400, str(e))
     venue.write_bundle(v); store.save()
+    workflows.log_audit(req.headers.get("x-operator"), "playlist_route", cid, f"{'Added' if (body.weight or 0) > 0 else 'Removed'} {channels.registry()[cid]['name']} ({body.daypart or 'all day'}) for {v['profile']['name']}")
     return {"channel": channels.registry()[cid], "venue_id": v["id"], "recipe": v["recipe"]}
 
 @app.post("/api/channels/{cid}/sync")
 async def sync_channel(cid: str):
     if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
     return await asyncio.to_thread(channels.check_feed, cid)
+
+
+# ================================================================== provider workflows, R2 presign, XML/MRSS loader & audit log
+class PresignIn(BaseModel):
+    channel_id: str = "partner"
+    filename: str = "clip.mp4"
+    content_type: str = "video/mp4"
+    lane: str = "commercial"
+
+class XmlParseIn(BaseModel):
+    xml: str | None = None
+    url: str | None = None
+    channel_id: str = "partner"
+    full_episode: bool = False
+
+class XmlImportIn(BaseModel):
+    xml: str | None = None
+    url: str | None = None
+    channel_id: str = "partner"
+    full_episode: bool = False
+    operator: str | None = None
+    source_kind: str = "xml_paste"
+
+@app.get("/api/workflows")
+def get_workflows():
+    return workflows.overview()
+
+@app.get("/api/workflows/channel/{cid}")
+def get_channel_workflow(cid: str):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    return workflows.channel_pipeline(cid)
+
+@app.post("/api/storage/presign")
+def storage_presign(body: PresignIn):
+    return storage.presign_upload(body.channel_id, body.filename, body.content_type, body.lane)
+
+@app.get("/api/xml/sample")
+def xml_sample():
+    return {"title": "FINTECH.TV Sample Format (Sanitized Reference)", "xml": xml_loader.SAMPLE_FINTECH_XML}
+
+@app.post("/api/xml/parse")
+async def xml_parse(req: Request):
+    ct = req.headers.get("content-type", "")
+    raw_xml, url, ch_id, full_ep = None, None, "partner", False
+    if "multipart/form-data" in ct:
+        form = await req.form()
+        f = form.get("file")
+        ch_id = str(form.get("channel_id") or "partner")
+        full_ep = str(form.get("full_episode") or "").lower() in ("true", "1", "on", "yes")
+        if f and hasattr(f, "read"):
+            raw_xml = (await f.read(8_000_001)).decode("utf-8", "replace")
+        else:
+            raw_xml = str(form.get("xml") or "")
+            url = str(form.get("url") or "").strip() or None
+    else:
+        body = XmlParseIn(**(await req.json()))
+        raw_xml, url, ch_id, full_ep = body.xml, body.url, body.channel_id, body.full_episode
+    try:
+        if url and not raw_xml:
+            raw_xml = await asyncio.to_thread(xml_loader.fetch_xml_url, url)
+        return xml_loader.parse_mrss(raw_xml or "", ch_id, full_ep)
+    except (xml_loader.XMLParseError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(400, f"Could not fetch or parse XML: {str(e)[:180]}")
+
+@app.post("/api/xml/import")
+async def xml_import(req: Request):
+    ct = req.headers.get("content-type", "")
+    raw_xml, url, ch_id, full_ep, actor, kind = None, None, "partner", False, req.headers.get("x-operator"), "xml_paste"
+    if "multipart/form-data" in ct:
+        form = await req.form()
+        f = form.get("file")
+        ch_id = str(form.get("channel_id") or "partner")
+        full_ep = str(form.get("full_episode") or "").lower() in ("true", "1", "on", "yes")
+        actor = str(form.get("operator") or "").strip() or actor
+        kind = "xml_file"
+        if f and hasattr(f, "read"):
+            raw_xml = (await f.read(8_000_001)).decode("utf-8", "replace")
+        else:
+            raw_xml = str(form.get("xml") or "")
+    else:
+        body = XmlImportIn(**(await req.json()))
+        raw_xml, url, ch_id, full_ep = body.xml, body.url, body.channel_id, body.full_episode
+        actor = (body.operator or "").strip() or actor
+        kind = "xml_url" if (url and not raw_xml) else body.source_kind
+    if ch_id not in channels.registry():
+        raise HTTPException(404, "Target channel not found")
+    try:
+        if url and not raw_xml:
+            raw_xml = await asyncio.to_thread(xml_loader.fetch_xml_url, url)
+        parsed = xml_loader.parse_mrss(raw_xml or "", ch_id, full_ep)
+        return workflows.import_xml_items(parsed, ch_id, actor=actor, source_kind=kind)
+    except (xml_loader.XMLParseError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(400, f"Could not import XML: {str(e)[:180]}")
+
+@app.get("/api/channels/{cid}/mrss.xml")
+def channel_normalized_mrss(cid: str, req: Request):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    return Response(xml_loader.export_channel_mrss(cid, base(req)), media_type="application/rss+xml")
+
+@app.get("/api/audit")
+def get_audit(limit: int = 50, channel_id: str | None = None):
+    rows = DB.get("audit_log", [])
+    if channel_id:
+        rows = [r for r in rows if r.get("channel_id") == channel_id]
+    return {"events": rows[:max(1, min(limit, 200))], "total": len(rows)}
 
 # ================================================================== Mac workers (token required)
 def worker_auth(req: Request):

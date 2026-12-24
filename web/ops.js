@@ -1,13 +1,13 @@
 (() => {
   const { api, esc, lib, run, toast, mmss, screen, SLOT } = LT, $ = (id) => document.getElementById(id);
   let cat = null, win = null, plV = null, plPart = 'lunch', plPlayer = null, jobTimer = null;
-  const VIEWS = ['studio', 'venues', 'channels', 'playlists', 'library', 'setup'];
+  const VIEWS = ['studio', 'venues', 'channels', 'intake', 'playlists', 'library', 'setup'];
 
   async function nav() {
     const [name, arg] = (location.hash.slice(1) || 'studio').split('/'), view = VIEWS.includes(name) ? name : 'studio';
     VIEWS.forEach((x) => { $('v-' + x).hidden = x !== view; const a = document.querySelector(`.tabs a[href="#${x}"]`); view === x ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
     document.querySelectorAll('main video').forEach((v) => v.pause()); if (win) { win.destroy(); win = null; } clearTimeout(jobTimer); window.scrollTo(0, 0);
-    try { cat = await api('/api/catalog'); await { studio: () => {}, venues: () => venues(arg), channels: () => ChannelsView.show(), playlists: () => playlists(arg), library, setup }[view](); } catch (e) { toast(e.message, true); }
+    try { cat = await api('/api/catalog'); await { studio: () => {}, venues: () => venues(arg), channels: () => ChannelsView.show(), intake: () => IntakeView.show(arg), playlists: () => playlists(arg), library, setup }[view](); } catch (e) { toast(e.message, true); }
   }
 
   function venues(id) {
@@ -86,6 +86,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    const opSel = $('opSelect'); if (opSel) { opSel.value = LT.operator(); opSel.onchange = () => { LT.operator(opSel.value); toast('Operating as ' + opSel.value); }; }
     window.addEventListener('hashchange', nav); nav();
     $('plEvery').onchange = (e) => patch({ promo_every_minutes: +e.target.value }); $('plClips').onchange = (e) => patch({ promo_every_clips: +e.target.value });
     $('plAds').onchange = (e) => patch({ network_ads: e.target.checked }); $('plLane').onchange = (e) => patch({ lane: e.target.value });

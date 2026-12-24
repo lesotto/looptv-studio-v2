@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("STUDIO_DATA", ROOT / "data")); DATA.mkdir(parents=True, exist_ok=True)
 LIB = Path(os.environ.get("STUDIO_LIBRARY", ROOT / "library")); LIB.mkdir(parents=True, exist_ok=True)
 _f, _ev, _lock = DATA / "store.json", DATA / "events.jsonl", threading.RLock()
-DB = {"assets": {}, "venues": {}, "channels": {}, "tracks": {}, "channel_registry": {}}
+DB = {"assets": {}, "venues": {}, "channels": {}, "tracks": {}, "channel_registry": {}, "intake_items": {}, "audit_log": []}
 if _f.exists(): DB.update(json.loads(_f.read_text()))
 EVENTS = [json.loads(l) for l in _ev.read_text().splitlines()] if _ev.exists() else []
 

@@ -43,7 +43,7 @@ window.ChannelsView = (() => {
       <div><div class="nm"><b>${esc(c.name)}</b>${alias}<span class="pill">${esc(c.category)}</span>${(c.vibes || []).slice(0, 2).map((v) => `<span class="pill">${esc(v)}</span>`).join('')}</div>${c.description ? `<div class="desc">${esc(c.description)}</div>` : ''}${c.provider && c.provider !== 'LoopTV Studio' ? `<div class="desc">Provider: ${esc(c.provider)}</div>` : ''}</div>
       <div class="meta"><span class="pill ${pc}">${esc(pl)}</span><span class="pill ${c.lane === 'pbs_clean' ? 's' : ''}">${c.lane === 'pbs_clean' ? 'PBS clean' : 'Commercial'}</span>${c.status === 'paused' ? '<span class="pill b">Paused</span>' : ''}${feedState(c)}</div>
       <div class="acts">${c.source_origin !== 'studio_ai' ? `<label><input type="checkbox" data-inp ${c.in_playlists ? 'checked' : ''} ${c.status === 'paused' ? 'disabled' : ''}> In playlists</label>` : '<span class="pill s">In playlists</span>'}
-        ${c.feed_url ? '<button class="btn ghost sm" data-sync>Check feed</button>' : ''}<button class="btn ghost sm" data-add>Add to playlist</button><button class="btn ghost sm" data-edit>Edit</button></div>
+        ${c.feed_url ? '<button class="btn ghost sm" data-sync>Check feed</button>' : ''}<button class="btn ghost sm" data-wf>Workflow &amp; upload</button><button class="btn ghost sm" data-add>Add to playlist</button><button class="btn ghost sm" data-edit>Edit</button></div>
     </article>`;
   }
   function drawList() {
@@ -60,6 +60,7 @@ window.ChannelsView = (() => {
     const sy = el.querySelector('[data-sync]');
     if (sy) sy.onclick = () => run(sy, async () => { const r = await api(`/api/channels/${c.id}/sync`, { method: 'POST' }); toast(r.message, !r.ok); await load(); }, 'Checking');
     el.querySelector('[data-add]').onclick = () => addPicker(el, c);
+    el.querySelector('[data-wf]').onclick = () => wfDrawer(el, c);
   }
   function opts(list, sel) { return list.map(([v, l]) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join(''); }
   function edit(el, c) {
@@ -89,6 +90,23 @@ window.ChannelsView = (() => {
       if (!studio) { body.feed_url = f('feed_url').value.trim(); body.intake_path = f('intake_path').value; body.in_playlists = f('in_playlists').checked; }
       await api('/api/channels/' + c.id, { method: 'PATCH', json: body }); toast(`${c.name} saved.`); await load();
     }, 'Saving');
+  }
+  async function wfDrawer(el, c) {
+    if (el.querySelector('.ch-wf')) { el.querySelector('.ch-wf').remove(); return; }
+    el.querySelectorAll('.ch-edit,.ch-pick,.ch-wf').forEach((x) => x.remove());
+    try {
+      const d = await api('/api/workflows/channel/' + c.id);
+      const st = d.stepper.map((s) => `<span class="pill ${s.status === 'complete' ? 'ok' : s.status === 'ready' ? 'a' : s.status === 'failed' ? 'b' : ''}">${esc(s.label)}</span>`).join(' ');
+      el.insertAdjacentHTML('beforeend', `<div class="ch-edit ch-wf">
+        <div class="wide"><div class="nm"><b>${esc(d.workflow.label)}</b><span class="pill ${d.r2.configured ? 'ok' : 'b'}">${d.r2.configured ? 'R2 live' : 'Staged locally'}</span></div>
+        <div class="meta" style="margin:8px 0">${st}</div>
+        <ol class="wf-steps small muted">${d.workflow.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
+        <p class="small muted">R2 media key: <code>${esc(d.canonical_paths.r2_media_uri)}</code> · MRSS feed: <code>${esc(d.canonical_paths.r2_feed_uri)}</code></p></div>
+        <div class="actions"><a class="btn primary sm" href="#intake/${esc(c.id)}">Open Intake &amp; XML for ${esc(c.name)} →</a><a class="btn ghost sm" href="${LT.API}${d.mrss_export_path}" target="_blank" rel="noopener">Export MRSS XML</a><button type="button" class="btn ghost sm" data-copy>Copy delivery spec</button><button type="button" class="btn ghost sm" data-cancel>Close</button></div></div>`);
+      const box = el.querySelector('.ch-wf');
+      box.querySelector('[data-cancel]').onclick = () => box.remove();
+      box.querySelector('[data-copy]').onclick = () => navigator.clipboard.writeText(d.handoff_spec).then(() => toast('Partner delivery spec copied.'), () => toast('Could not copy.', true));
+    } catch (e) { toast(e.message, true); }
   }
   function addPicker(el, c) {
     if (el.querySelector('.ch-pick')) { el.querySelector('.ch-pick').remove(); return; }

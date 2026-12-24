@@ -2,6 +2,12 @@ window.LT = (() => {
   const raw = window.__API_BASE__ || '';
   const API = raw.startsWith('__PORT') ? location.origin : raw.replace(/\/$/, '');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const operator = (v) => {
+    try {
+      if (v !== undefined) { localStorage.setItem('lt_operator', v); return v; }
+      return localStorage.getItem('lt_operator') || 'Les Ottolenghi';
+    } catch { return 'Les Ottolenghi'; }
+  };
   const venueToken = (vid, tok) => {
     const k = 'lt_vtok_' + vid;
     try {
@@ -16,6 +22,8 @@ window.LT = (() => {
     const m = /^\/api\/venues\/([^/?]+)/.exec(path);
     const vtok = opts.venueToken || (m ? venueToken(m[1]) : '');
     if (vtok) headers['X-Venue-Token'] = vtok;
+    const op = operator();
+    if (op) headers['X-Operator'] = op;
     if (opts.headers) Object.assign(headers, opts.headers);
     let res;
     try { res = await fetch(API + path, { ...opts, body: opts.json ? JSON.stringify(opts.json) : opts.body, method: opts.method || (opts.json || form ? 'POST' : 'GET'), headers }); }
@@ -71,5 +79,5 @@ window.LT = (() => {
       }, stop() { v.pause(); }
     };
   }
-  return { API, esc, api, toast, lib, mmss, SLOT, engine, run, screen, venueToken };
+  return { API, esc, api, toast, lib, mmss, SLOT, engine, run, screen, venueToken, operator };
 })();
