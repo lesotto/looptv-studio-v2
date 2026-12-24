@@ -58,3 +58,11 @@ One prompt makes a video. One approval makes it available to every venue playlis
 - **Per-venue edit passcode protection:** Venues can enable/change/remove an edit passcode (`POST /api/venues/{id}/lock`, verified via `X-Venue-Token`) while keeping public views, embeds, and screen feeds open.
 - **Setup & readiness upgrades:** `GET /api/readiness` and the Setup UI surface the Loop commercial target spec (with Dalibor/Marko confirmation reminder), PBS/NETA broadcast spec, 1-hour channel launch meters, `PUBLIC_BASE_URL` status, venue protection counts, and note that Muvi One was cancelled Dec 20, 2026.
 - **Graceful unconfigured-LLM errors:** `POST /api/venues` and `POST /api/autopilot` return a clear HTTP 503 with setup guidance when `ANTHROPIC_API_KEY` / Ollama are not configured, rather than a raw HTTP 500.
+
+## Channels & partner feeds (December 24, 2026)
+
+- The **Channels** tab lists all 53 unique channels live on loop.tv (from the program guide snapshot "FinTech 07122026", updated Dec 7, 2026 MT), the five Studio AI channels, and any channel or partner feed added by hand.
+- Each channel records how its content arrives: direct MRSS feed (Path A), the legacy Vimeo Showcase path (Path B), the Loop EPG, or made in the Studio. Feed URLs stay empty until someone pastes the real one. **Check feed** reads the MRSS feed and counts its items without downloading video.
+- **In playlists** makes a Loop channel available in venue playlist recipes. **Add to playlist** places it in a venue's morning, lunch, evening or all-day mix. A commercial channel cannot be added to a PBS clean venue playlist, and PBS clean channels never allow inserts.
+- API: `GET /api/channels` (filters `category`, `intake_path`, `q`, `origin`), `POST /api/channels`, `PATCH /api/channels/{id}`, `POST /api/channels/{id}/add-to-playlist`, `POST /api/channels/{id}/sync`, `POST /api/channels/sync-epg-preview`.
+- The look matches loop.tv: midnight navy, pink-to-purple gradient and the official Loop TV logo.

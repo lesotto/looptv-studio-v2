@@ -15,7 +15,14 @@ from .store import DB
 DAYPARTS = {"morning": [6, 11], "lunch": [11, 16], "evening": [16, 24]}
 READY_SECONDS = 3600
 EXTRA = {"partner": "Partner clips", "music": "Music videos", "live": "Live blocks"}
-def channel_name(k): return CHANNELS[k]["name"] if k in CHANNELS else EXTRA.get(k, k.replace("_", " ").title())
+def _managed(k):
+    from . import channels
+    return channels.registry().get(k)
+def channel_name(k):
+    if k in CHANNELS: return CHANNELS[k]["name"]
+    if k in EXTRA: return EXTRA[k]
+    m = _managed(k)
+    return m["name"] if m else k.replace("_", " ").replace("-", " ").title()
 
 
 def default_recipe():
@@ -54,6 +61,9 @@ def all_channels():
     ks = list(CHANNELS) + list(EXTRA)
     for a in DB["assets"].values():
         if a["slot_type"] == "content" and not a.get("venue_id") and a["channel"] not in ks: ks.append(a["channel"])
+    from . import channels
+    for k in list(channels.playlist_channels()) + sorted(channels.referenced_channels()):
+        if k not in ks: ks.append(k)
     return ks
 
 
@@ -63,7 +73,8 @@ def channel_status():
         s = [a for a in DB["assets"].values() if a["channel"] == k and a["slot_type"] == "content" and not a.get("venue_id")]
         good = [a for a in s if alive(a)]; sec = sum(a["duration"] for a in good)
         ready = sec >= READY_SECONDS and all(a["rights_cleared"] for a in s)
-        out[k] = {"id": k, "name": channel_name(k), "clips": len(good), "drafts": len(s) - len(good), "seconds": round(sec), "ready": ready,
+        m = _managed(k) if k not in CHANNELS and k not in EXTRA else None
+        out[k] = {"id": k, "name": channel_name(k), "clips": len(good), "category": (m or {}).get("category"), "lane": (m or {}).get("lane"), "drafts": len(s) - len(good), "seconds": round(sec), "ready": ready,
                   "live": ready and bool(DB["channels"].get(k, {}).get("live")), "needs_seconds": max(0, round(READY_SECONDS - sec))}
     return out
 

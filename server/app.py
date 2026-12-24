@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from studio import pipeline
 from studio.catalog import CHANNELS, CHARACTERS, LIMITS, PREVIEW_STACK, VIDEO_MODELS, OTHER_PRICES
-from studio import media, llm, convert, ingest, playlist, providers, store, venue
+from studio import media, llm, convert, ingest, playlist, providers, store, venue, channels
 from studio.store import DB, LIB
 
 
@@ -26,6 +26,7 @@ async def rescan_loop():
 @asynccontextmanager
 async def lifespan(app):
     pipeline.load_runs()
+    channels.registry()
     for v in DB["venues"].values():
         if (v.get("job") or {}).get("status") == "running":
             v["job"].update(status="failed", error="The server restarted. Try again.")
@@ -548,6 +549,72 @@ def ready():
         ],
     }
 
+
+
+# ================================================================== channels & partner feeds
+class ChannelIn(BaseModel):
+    name: str = ""
+    description: str | None = None
+    category: str | None = None
+    provider: str | None = None
+    intake_path: str | None = None
+    feed_url: str | None = None
+    poll_interval_minutes: int | str | None = None
+    lane: str | None = None
+    allow_interleave: bool | None = None
+    status: str | None = None
+    epg_enabled: bool | None = None
+    in_playlists: bool | None = None
+    notes: str | None = None
+
+class AddToPlaylistIn(BaseModel):
+    venue_id: str
+    daypart: str | None = None
+    weight: int | None = 20
+
+@app.get("/api/channels")
+def list_channels(category: str | None = None, intake_path: str | None = None, q: str | None = None, origin: str | None = None):
+    out = channels.listing(category, intake_path, q, origin)
+    st = playlist.channel_status()
+    out["channels"] = [c | {"clips": st.get(c["id"], {}).get("clips", 0), "approved_seconds": st.get(c["id"], {}).get("seconds", 0)} for c in out["channels"]]
+    out["venues"] = [{"id": v["id"], "name": v["profile"]["name"], "lane": v["recipe"].get("lane", "commercial"), "status": v["status"]} for v in DB["venues"].values()]
+    return out
+
+@app.post("/api/channels")
+def create_channel(body: ChannelIn):
+    try: return channels.create(body.model_dump())
+    except channels.ChannelError as e: raise HTTPException(400, str(e))
+
+@app.post("/api/channels/sync-epg-preview")
+async def sync_epg_preview():
+    return await asyncio.to_thread(channels.refresh_epg)
+
+@app.get("/api/channels/{cid}")
+def get_channel(cid: str):
+    c = channels.registry().get(cid)
+    if not c: raise HTTPException(404, "Channel not found")
+    return c
+
+@app.patch("/api/channels/{cid}")
+def patch_channel(cid: str, body: ChannelIn):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    skip = set() if body.name else {"name"}
+    try: return channels.update(cid, body.model_dump(exclude_unset=True, exclude=skip))
+    except channels.ChannelError as e: raise HTTPException(400, str(e))
+
+@app.post("/api/channels/{cid}/add-to-playlist")
+def add_channel_to_playlist(cid: str, body: AddToPlaylistIn):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    v = V(body.venue_id)
+    try: channels.add_to_playlist(cid, v, body.daypart, body.weight)
+    except channels.ChannelError as e: raise HTTPException(409 if "lane" in str(e) else 400, str(e))
+    venue.write_bundle(v); store.save()
+    return {"channel": channels.registry()[cid], "venue_id": v["id"], "recipe": v["recipe"]}
+
+@app.post("/api/channels/{cid}/sync")
+async def sync_channel(cid: str):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    return await asyncio.to_thread(channels.check_feed, cid)
 
 # ================================================================== Mac workers (token required)
 def worker_auth(req: Request):

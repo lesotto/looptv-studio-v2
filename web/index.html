@@ -7,7 +7,7 @@
 <meta name="description" content="An agentic content studio for LoopTV: type one prompt, and a crew of AI agents writes, directs, renders, edits, checks and packages the video.">
 <link rel="preconnect" href="https://api.fontshare.com">
 <link href="https://api.fontshare.com/v2/css?f[]=clash-grotesk@500,600&f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2213%22 fill=%22%230b0d12%22 stroke=%22%23ff5e4d%22 stroke-width=%223%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%225%22 fill=%22%23ff5e4d%22/%3E%3C/svg%3E">
+<link rel="icon" type="image/png" href="./loop-logo.png">
 <link rel="stylesheet" href="./style.css">
 <link rel="stylesheet" href="./v2.css">
 <script>window.__API_BASE__ = '__PORT_8000__';</script>
@@ -15,10 +15,10 @@
 <body>
 <header class="top">
   <div class="brand">
-    <svg width="30" height="30" viewBox="0 0 32 32" aria-label="LoopTV Studio logo"><circle cx="16" cy="16" r="12.5" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="16" cy="16" r="5" fill="var(--onair)"/><path d="M16 3.5a12.5 12.5 0 0 1 12.5 12.5" fill="none" stroke="var(--onair)" stroke-width="2.4" stroke-linecap="round"/></svg>
-    <div><div class="brand-name">LoopTV Studio</div><div class="brand-sub">Agentic content crew</div></div>
+    <img class="brand-logo" src="./loop-logo.png" alt="Loop TV" width="86" height="34">
+    <div><div class="brand-name">LoopTV Studio</div><div class="brand-sub">Studio</div></div>
   </div>
-  <nav class="tabs" aria-label="Sections"><a href="#studio">Studio</a><a href="#venues">Venue window</a><a href="#playlists">Playlists</a><a href="#library">Library</a><a href="#setup">Setup</a></nav>
+  <nav class="tabs" aria-label="Sections"><a href="#studio">Studio</a><a href="#venues">Venue window</a><a href="#channels">Channels</a><a href="#playlists">Playlists</a><a href="#library">Library</a><a href="#setup">Setup</a></nav>
   <div class="status-pill" id="statusPill"><span class="dot"></span><span id="statusText">Connecting</span></div>
 </header>
 
@@ -103,13 +103,39 @@
   <details class="panel" id="vShare"><summary>Put this window on a venue's own page</summary><p class="small muted" id="vShareNote">Set an edit passcode in the venue window to require a passcode before anyone can make changes.</p><pre><code></code></pre><div class="actions"><button class="btn ghost sm">Copy code</button><a class="small" target="_blank" rel="noopener">Open it alone</a></div></details>
 </div>
 
+<div id="v-channels" hidden>
+  <h1>Every Loop TV channel and partner feed, in one place.</h1>
+  <p class="lede">See how each channel's content arrives, keep its feed connected, and choose which channels venue playlists can use.</p>
+  <div class="ch-metrics" id="chMetrics"></div>
+  <div class="panel"><div class="panel-h"><span>Partner intake sources</span><span class="small muted" id="chRedesign"></span></div><div class="ch-sources" id="chSources"></div></div>
+  <div class="ch-bar">
+    <input type="search" id="chQ" placeholder="Search channels, partners or categories" aria-label="Search channels">
+    <select id="chPath" aria-label="Filter by source"><option value="">All sources</option><option value="mrss">Direct MRSS</option><option value="vimeo_showcase">Vimeo legacy</option><option value="loop_epg">Loop EPG</option><option value="studio">Studio AI</option><option value="manual">Manual upload</option></select>
+    <button class="btn ghost" id="chEpg">Check loop.tv list</button>
+    <button class="btn primary" id="chAddBtn">Add channel or feed</button>
+    <div class="chips" id="chCats" role="radiogroup" aria-label="Category"></div>
+  </div>
+  <p class="small muted" id="chEpgNote" hidden></p>
+  <form class="panel ch-add" id="chAdd" hidden>
+    <label>Channel name<input name="name" required maxlength="80"></label>
+    <label>Partner or provider<input name="provider" maxlength="80"></label>
+    <label>Category<select name="category" id="chAddCat"></select></label>
+    <label>How content arrives<select name="intake_path"><option value="mrss">Direct MRSS feed</option><option value="vimeo_showcase">Vimeo Showcase (legacy)</option><option value="manual">Manual upload</option><option value="loop_epg">Loop EPG playlist</option></select></label>
+    <label>Feed URL (optional)<input name="feed_url" inputmode="url" placeholder="https://"></label>
+    <label>Lane<select name="lane"><option value="commercial">Commercial</option><option value="pbs_clean">PBS clean</option></select></label>
+    <div class="actions"><button class="btn primary">Save channel</button><button type="button" class="btn ghost" id="chAddCancel">Cancel</button></div>
+  </form>
+  <div class="ch-list" id="chList"></div>
+  <p class="small muted" id="chFoot" style="margin-top:14px"></p>
+</div>
+
 <div id="v-playlists" hidden>
   <h1>One playlist per venue, across every channel.</h1>
   <p class="lede">Shows, the venue's own promos and sponsor ads are woven together from a recipe. No video is ever copied.</p>
   <p class="panel" id="plNone">No venue is set up yet. <a href="#venues/new">Add one</a>.</p>
   <div id="plBody" hidden><div class="chips" id="plPick"></div><div class="seg" id="plParts" role="tablist"></div>
     <div class="grid2"><div class="panel"><div class="panel-h"><span>On screen, next 60 minutes</span></div><div id="plScreen"></div><div class="legend"><span class="content">Shows</span><span class="venue_promo">Venue promos</span><span class="network_ad">Sponsor ads</span></div><div class="gens" id="plStats"></div><div class="checks" id="plChecks"></div><p class="small muted" id="plNotes"></p></div>
-    <div class="panel"><div class="panel-h"><span>Recipe</span></div><p class="small muted" id="plWhy"></p><div id="plMix"></div>
+    <div class="panel"><div class="panel-h"><span>Recipe</span><a class="small" href="#channels">Add channels from inventory →</a></div><p class="small muted" id="plWhy"></p><div id="plMix"></div>
       <div class="set"><label>Venue promo at least every <span><input type="number" id="plEvery" min="2" max="30"> minutes</span></label><label>or after <span><input type="number" id="plClips" min="1" max="20"> clips</span></label><label>Sponsor ads <input type="checkbox" id="plAds"></label><label>Lane <select id="plLane"><option value="commercial">Commercial</option><option value="pbs_clean">PBS clean, no inserts</option></select></label></div><div class="feeds" id="plFeeds"></div></div></div>
     <div class="panel"><div class="panel-h"><span>Plays and scans</span><button class="btn ghost sm" id="plSim">Simulate one day</button></div><div id="plReport"></div></div></div>
 </div>
@@ -125,7 +151,7 @@
     <div><form class="panel form" id="trForm"><div class="panel-h"><span>Add a song</span></div><label>Song file<input type="file" name="file" accept="audio/*" required></label><label>Song title<input name="title" required maxlength="80"></label><label>Artist or character<input name="artist" required maxlength="80"></label><label>Where it came from<select name="origin"><option value="suno">Suno</option><option value="licensed">Licensed library</option><option value="original">Our own recording</option></select></label><label>Proof you can play it on venue TVs<input name="proof" required maxlength="300" placeholder="Plan and invoice, or license number"></label><button class="btn primary">Save song</button><p class="small muted" id="composeNote"></p></form></div>
     <div><div class="panel form"><div class="panel-h"><span>Cut a music video</span></div><label>Song<select id="mvTrack"></select></label><label>Pictures from<select id="mvCh"></select></label><label>Plays at<select id="mvVenue"></select></label><label>Scan code link (optional)<input id="mvQr" inputmode="url" placeholder="https://"></label><button class="btn primary" id="mvGo">Cut to the beat</button></div><div id="lbJobs"></div></div>
   </div>
-  <div class="row-h"><h3>Channels</h3><span class="small muted">A channel can go live at one hour of approved clips</span></div><div class="chans" id="lbCh"></div>
+  <div class="row-h"><h3>Channels</h3><span class="small muted">A channel can go live at one hour of approved clips · <a href="#channels">Manage all Loop TV channels &amp; partner feeds →</a></span></div><div class="chans" id="lbCh"></div>
   <div class="row-h"><h3>Clips</h3></div><div class="assets" id="lbAssets"></div>
 </div>
 
@@ -141,6 +167,7 @@
 <script src="./common.js"></script>
 <script src="./app.js"></script>
 <script src="./venue.js"></script>
+<script src="./channels.js"></script>
 <script src="./ops.js"></script>
 </body>
 </html>

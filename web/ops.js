@@ -1,13 +1,13 @@
 (() => {
   const { api, esc, lib, run, toast, mmss, screen, SLOT } = LT, $ = (id) => document.getElementById(id);
   let cat = null, win = null, plV = null, plPart = 'lunch', plPlayer = null, jobTimer = null;
-  const VIEWS = ['studio', 'venues', 'playlists', 'library', 'setup'];
+  const VIEWS = ['studio', 'venues', 'channels', 'playlists', 'library', 'setup'];
 
   async function nav() {
     const [name, arg] = (location.hash.slice(1) || 'studio').split('/'), view = VIEWS.includes(name) ? name : 'studio';
     VIEWS.forEach((x) => { $('v-' + x).hidden = x !== view; const a = document.querySelector(`.tabs a[href="#${x}"]`); view === x ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
     document.querySelectorAll('main video').forEach((v) => v.pause()); if (win) { win.destroy(); win = null; } clearTimeout(jobTimer); window.scrollTo(0, 0);
-    try { cat = await api('/api/catalog'); await { studio: () => {}, venues: () => venues(arg), playlists: () => playlists(arg), library, setup }[view](); } catch (e) { toast(e.message, true); }
+    try { cat = await api('/api/catalog'); await { studio: () => {}, venues: () => venues(arg), channels: () => ChannelsView.show(), playlists: () => playlists(arg), library, setup }[view](); } catch (e) { toast(e.message, true); }
   }
 
   function venues(id) {
@@ -36,7 +36,7 @@
     const r = plV.recipe, mix = r.dayparts[plPart].channels, tot = Object.values(mix).reduce((a, b) => a + b, 0), st = plV.channels;
     $('plParts').innerHTML = [['morning', '6 to 11 am'], ['lunch', '11 am to 4 pm'], ['evening', '4 pm to midnight']].map(([d, h]) => `<button role="tab" aria-selected="${d === plPart}" data-d="${d}">${d[0].toUpperCase() + d.slice(1)} <small>${h}</small></button>`).join('');
     $('plParts').querySelectorAll('button').forEach((b) => b.onclick = async () => { plPart = b.dataset.d; drawRecipe(); await loadMan(); });
-    $('plMix').innerHTML = Object.values(st).map((c) => `<label class="mix"><span>${esc(c.name)}<small>${c.clips} clip${c.clips === 1 ? '' : 's'}</small></span><input type="range" min="0" max="100" step="5" value="${mix[c.id] || 0}" data-c="${c.id}" aria-label="${esc(c.name)} share"><output>${mix[c.id] ? Math.round(mix[c.id] / tot * 100) + '%' : 'Off'}</output></label>`).join('');
+    $('plMix').innerHTML = Object.values(st).filter((c) => !c.category || c.clips || mix[c.id]).map((c) => `<label class="mix"><span>${esc(c.name)}<small>${c.category ? esc(c.category) + ' · ' : ''}${c.clips} clip${c.clips === 1 ? '' : 's'}</small></span><input type="range" min="0" max="100" step="5" value="${mix[c.id] || 0}" data-c="${c.id}" aria-label="${esc(c.name)} share"><output>${mix[c.id] ? Math.round(mix[c.id] / tot * 100) + '%' : 'Off'}</output></label>`).join('');
     $('plMix').querySelectorAll('input').forEach((i) => i.onchange = () => { const c = {}; $('plMix').querySelectorAll('input').forEach((x) => { if (+x.value) c[x.dataset.c] = +x.value; }); if (!Object.keys(c).length) { toast('Keep at least one channel on.', true); return drawRecipe(); } patch({ dayparts: { ...r.dayparts, [plPart]: { channels: c } } }); });
     $('plEvery').value = r.promo_every_minutes; $('plClips').value = r.promo_every_clips; $('plAds').checked = r.network_ads; $('plLane').value = r.lane; $('plWhy').textContent = plV.why ? 'Programmer: ' + plV.why : '';
   }
