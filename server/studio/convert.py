@@ -19,7 +19,7 @@ from email.utils import format_datetime
 from pathlib import Path
 from PIL import Image, ImageOps
 
-# TARGET SPEC TO CONFIRM ONCE WITH DALIBOR & MARKO
+# TARGET SPEC TO CONFIRM ONCE WITH THE PLAYER ENGINEERS
 W, H, FPS = 1920, 1080, 30
 V_BITRATE, A_BITRATE, A_RATE, LUFS = "6M", "192k", 48000, -16.0
 MAX_SECONDS = 900
