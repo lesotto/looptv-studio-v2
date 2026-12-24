@@ -3,14 +3,14 @@ import asyncio, base64, hmac, json, os, shutil, tempfile, time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from studio import pipeline
 from studio.catalog import CHANNELS, CHARACTERS, LIMITS, PREVIEW_STACK, VIDEO_MODELS, OTHER_PRICES
-from studio import media, llm, convert, ingest, playlist, providers, store, venue, channels, storage, xml_loader, workflows
+from studio import media, llm, convert, ingest, playlist, providers, store, venue, channels, storage, xml_loader, workflows, dropzone
 from studio.store import DB, LIB
 
 
@@ -580,7 +580,7 @@ class AddToPlaylistIn(BaseModel):
 def list_channels(category: str | None = None, intake_path: str | None = None, q: str | None = None, origin: str | None = None):
     out = channels.listing(category, intake_path, q, origin)
     st = playlist.channel_status()
-    out["channels"] = [c | {"clips": st.get(c["id"], {}).get("clips", 0), "approved_seconds": st.get(c["id"], {}).get("seconds", 0)} for c in out["channels"]]
+    out["channels"] = [c | {"clips": st.get(c["id"], {}).get("clips", 0), "approved_seconds": st.get(c["id"], {}).get("seconds", 0), "drop_locked": dropzone.is_locked(c["id"]), "drop_url": f"/drop/{c['id']}"} for c in out["channels"]]
     out["venues"] = [{"id": v["id"], "name": v["profile"]["name"], "lane": v["recipe"].get("lane", "commercial"), "status": v["status"]} for v in DB["venues"].values()]
     return out
 
@@ -729,6 +729,133 @@ def get_audit(limit: int = 50, channel_id: str | None = None):
     if channel_id:
         rows = [r for r in rows if r.get("channel_id") == channel_id]
     return {"events": rows[:max(1, min(limit, 200))], "total": len(rows)}
+
+
+# ================================================================== per-channel drop zones, approvals & visual diagrams
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+class ChannelPasscodeIn(BaseModel):
+    passcode: str | None = None
+    generate: bool = False
+
+class DropLoginIn(BaseModel):
+    passcode: str
+
+class SendBackIn(BaseModel):
+    note: str = ""
+
+def require_drop_auth(cid: str, req: Request):
+    if dropzone.is_locked(cid) and not dropzone.verify_token(cid, req.headers.get("x-channel-token")):
+        raise HTTPException(401, "Sign in with this channel's partner passcode to upload or view submissions.")
+
+@app.get("/drop/{cid}")
+def drop_page(cid: str):
+    if cid not in channels.registry():
+        raise HTTPException(404, "Channel not found")
+    return FileResponse(str(WEB_DIR / "drop.html"), media_type="text/html")
+
+@app.get("/api/diagrams")
+def list_diagrams():
+    return {"diagrams": dropzone.DIAGRAMS}
+
+@app.get("/diagrams/{name}")
+def serve_diagram(name: str):
+    if "/" in name or "\\" in name or ".." in name:
+        raise HTTPException(400, "Invalid filename")
+    p = Path(__file__).resolve().parent.parent / "web" / "diagrams" / name
+    if not p.is_file():
+        raise HTTPException(404, "Diagram not found")
+    return FileResponse(p)
+
+@app.post("/api/channels/{cid}/passcode")
+def set_channel_passcode(cid: str, body: ChannelPasscodeIn, req: Request):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    try:
+        return dropzone.set_passcode(cid, body.passcode, generate=body.generate, actor=req.headers.get("x-operator"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+@app.get("/api/drop/{cid}/info")
+def get_drop_info(cid: str, req: Request):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    return dropzone.drop_info(cid, req.headers.get("x-channel-token"))
+
+@app.post("/api/drop/{cid}/login")
+def drop_login(cid: str, body: DropLoginIn):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    if not dropzone.verify_passcode(cid, body.passcode):
+        raise HTTPException(401, "That passcode did not match. Ask your Loop TV contact for the channel code.")
+    return {"ok": True, "channel_id": cid, "token": dropzone.mint_token(cid)}
+
+@app.post("/api/drop/{cid}/upload")
+async def drop_upload(cid: str, req: Request, title: str = Form(...), partner: str = Form(""), expires: str = Form(""),
+                      interleave: bool = Form(False), full_episode: bool = Form(False), rights: bool = Form(False),
+                      file: UploadFile = File(...), artwork: UploadFile | None = File(None)):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    require_drop_auth(cid, req)
+    if not file or not file.filename:
+        raise HTTPException(400, "Choose a video file to upload.")
+    # Read size safely (capped for serverless staging)
+    n = 0
+    while chunk := await file.read(1 << 20):
+        n += len(chunk)
+        if n > ingest.MAX_BYTES:
+            raise HTTPException(413, "That file is over 600 MB. Use direct Cloudflare R2 upload.")
+    try:
+        item = dropzone.submit_partner_video(cid, title, file.filename, n, partner, expires, interleave, full_episode, rights)
+    except convert.Rejected as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "item": item}
+
+@app.post("/api/drop/{cid}/xml")
+async def drop_xml(cid: str, req: Request):
+    if cid not in channels.registry(): raise HTTPException(404, "Channel not found")
+    require_drop_auth(cid, req)
+    ct = req.headers.get("content-type", "")
+    raw_xml, url, full_ep, partner, kind = None, None, False, None, "partner_drop_xml"
+    if "multipart/form-data" in ct:
+        form = await req.form()
+        f = form.get("file")
+        full_ep = str(form.get("full_episode") or "").lower() in ("true", "1", "on", "yes")
+        partner = str(form.get("partner") or "").strip() or None
+        if f and hasattr(f, "read"):
+            raw_xml = (await f.read(8_000_001)).decode("utf-8", "replace")
+        else:
+            raw_xml = str(form.get("xml") or "")
+            url = str(form.get("url") or "").strip() or None
+    else:
+        body = await req.json()
+        raw_xml = body.get("xml")
+        url = (body.get("url") or "").strip() or None
+        full_ep = bool(body.get("full_episode"))
+        partner = (body.get("partner") or "").strip() or None
+        kind = "partner_drop_url" if (url and not raw_xml) else "partner_drop_xml"
+    try:
+        if url and not raw_xml:
+            raw_xml = await asyncio.to_thread(xml_loader.fetch_xml_url, url)
+        return dropzone.submit_partner_xml(cid, raw_xml or "", full_episode=full_ep, partner_name=partner, source_kind=kind)
+    except (xml_loader.XMLParseError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(400, f"Could not read XML: {str(e)[:160]}")
+
+@app.get("/api/approvals")
+def get_approvals(status: str | None = None, channel_id: str | None = None):
+    return dropzone.list_approvals(status, channel_id)
+
+@app.post("/api/approvals/{guid}/approve")
+def post_approve(guid: str, req: Request):
+    try:
+        return {"ok": True, "item": dropzone.approve_item(guid, req.headers.get("x-operator"))}
+    except KeyError:
+        raise HTTPException(404, "Submission not found")
+
+@app.post("/api/approvals/{guid}/send-back")
+def post_send_back(guid: str, body: SendBackIn, req: Request):
+    try:
+        return {"ok": True, "item": dropzone.send_back_item(guid, body.note, req.headers.get("x-operator"))}
+    except KeyError:
+        raise HTTPException(404, "Submission not found")
 
 # ================================================================== Mac workers (token required)
 def worker_auth(req: Request):

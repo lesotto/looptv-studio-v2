@@ -18,7 +18,7 @@
     <img class="brand-logo" src="./loop-logo.png" alt="Loop TV" width="86" height="34">
     <div><div class="brand-name">LoopTV Studio</div><div class="brand-sub">Studio</div></div>
   </div>
-  <nav class="tabs" aria-label="Sections"><a href="#studio">Studio</a><a href="#venues">Venue window</a><a href="#channels">Channels</a><a href="#intake">Intake &amp; XML</a><a href="#playlists">Playlists</a><a href="#library">Library</a><a href="#setup">Setup</a></nav>
+  <nav class="tabs" aria-label="Sections"><a href="#studio">Studio</a><a href="#venues">Venue window</a><a href="#channels">Channels</a><a href="#intake">Intake &amp; XML</a><a href="#playlists">Playlists</a><a href="#library">Library</a><a href="#guide">Visual Guide</a><a href="#setup">Setup</a></nav>
   <label class="op-pick" title="Recorded on uploads, XML imports, and playlist changes"><span class="small muted">Operator</span><select id="opSelect"><option>Marko Turkalj</option><option>Pete MacKenzie</option><option>Dalibor Franjkic</option><option>John Dermody</option><option>John Dulay</option><option>Les Ottolenghi</option><option>Other</option></select></label><div class="status-pill" id="statusPill"><span class="dot"></span><span id="statusText">Connecting</span></div>
 </header>
 
@@ -132,6 +132,31 @@
 <div id="v-intake" hidden>
   <h1>Provider intake, XML loader &amp; cloud delivery.</h1>
   <p class="lede">One clear path for every channel provider: pick a channel, upload video or load an MRSS XML document, check QA, and deliver to Cloudflare R2 and Content Hub.</p>
+  <div class="grid4" id="opHubCards"></div>
+  <div class="panel">
+    <div class="panel-h"><span>Pending Approval Queue (All Channels)</span><div class="actions"><select id="opQStatus"><option value="pending_review">Waiting for Approval</option><option value="approved">Approved</option><option value="needs_fix">Needs Fix</option><option value="all">All submissions</option></select><a class="btn ghost sm" href="#guide">Visual Guide</a></div></div>
+    <div id="opApprovalQueue"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-h"><span>All Channel Drop Zones (/drop/{channel})</span><input id="opDzSearch" type="search" placeholder="Find a channel..." style="max-width:240px"></div>
+    <p class="small muted" style="margin:0 0 12px">Every channel has its own private upload page. Set a passcode once, copy the link, and send it to the partner. Anything they drop lands in the Approval Queue above.</p>
+    <div id="opDropZones"></div>
+  </div>
+  <div class="modal-bg" id="passModal" hidden>
+    <div class="panel modal-card">
+      <div class="panel-h"><span id="pmTitle">Set Partner Login</span><button type="button" class="btn ghost sm" id="pmClose">Close</button></div>
+      <p class="small muted" id="pmSub"></p>
+      <div class="form">
+        <label>Enter a passcode (min 6 characters)<input type="text" id="pmInput" placeholder="e.g. LOOP-4821-PLAY"></label>
+        <div class="actions">
+          <button type="button" class="btn primary" id="pmSave">Save Passcode</button>
+          <button type="button" class="btn ghost" id="pmGen">Generate Random Code</button>
+          <button type="button" class="btn danger sm" id="pmClear">Remove Lock</button>
+        </div>
+      </div>
+      <div id="pmOnce" class="pass-once" hidden></div>
+    </div>
+  </div>
   <div class="quick3">
     <div class="qstep"><b>1. Pick channel</b><span class="small muted">Choose any of the 53 live loop.tv channels or Studio channels</span></div>
     <div class="qstep"><b>2. Upload video or load XML</b><span class="small muted">Drop an MP4/MOV or load an .xml/.mrss file, paste XML, or fetch a URL</span></div>
@@ -205,6 +230,21 @@
   <div class="row-h"><h3>Clips</h3></div><div class="assets" id="lbAssets"></div>
 </div>
 
+<div id="v-guide" hidden>
+  <h1>How Loop TV works — the simple visual guide.</h1>
+  <p class="lede">Every step from a partner's file to a TV screen in plain English. No tech jargon — anyone on the team can follow these pictures in two minutes.</p>
+  <div id="gdFlows"></div>
+  <div class="row-h" style="margin-top:24px"><h3>Original System Architecture Diagrams</h3><span class="small muted">Click any diagram to zoom in full screen</span></div>
+  <div class="diag-grid" id="gdGallery"></div>
+  <div class="lightbox" id="gdLightbox" hidden>
+    <div class="panel lb-box">
+      <div class="panel-h"><h3 style="margin:0"></h3><button type="button" class="btn ghost sm" data-close="1">Close</button></div>
+      <img src="" alt="">
+      <p class="small muted" style="margin-top:10px"></p>
+    </div>
+  </div>
+</div>
+
 <div id="v-setup" hidden>
   <h1>Choose where videos are made.</h1>
   <p class="lede">The crew and the workflow stay the same. Only the machines behind them change.</p>
@@ -219,6 +259,7 @@
 <script src="./venue.js"></script>
 <script src="./channels.js"></script>
 <script src="./intake.js"></script>
+<script src="./guide.js"></script>
 <script src="./ops.js"></script>
 </body>
 </html>

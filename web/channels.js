@@ -43,7 +43,7 @@ window.ChannelsView = (() => {
       <div><div class="nm"><b>${esc(c.name)}</b>${alias}<span class="pill">${esc(c.category)}</span>${(c.vibes || []).slice(0, 2).map((v) => `<span class="pill">${esc(v)}</span>`).join('')}</div>${c.description ? `<div class="desc">${esc(c.description)}</div>` : ''}${c.provider && c.provider !== 'LoopTV Studio' ? `<div class="desc">Provider: ${esc(c.provider)}</div>` : ''}</div>
       <div class="meta"><span class="pill ${pc}">${esc(pl)}</span><span class="pill ${c.lane === 'pbs_clean' ? 's' : ''}">${c.lane === 'pbs_clean' ? 'PBS clean' : 'Commercial'}</span>${c.status === 'paused' ? '<span class="pill b">Paused</span>' : ''}${feedState(c)}</div>
       <div class="acts">${c.source_origin !== 'studio_ai' ? `<label><input type="checkbox" data-inp ${c.in_playlists ? 'checked' : ''} ${c.status === 'paused' ? 'disabled' : ''}> In playlists</label>` : '<span class="pill s">In playlists</span>'}
-        ${c.feed_url ? '<button class="btn ghost sm" data-sync>Check feed</button>' : ''}<button class="btn ghost sm" data-wf>Workflow &amp; upload</button><button class="btn ghost sm" data-add>Add to playlist</button><button class="btn ghost sm" data-edit>Edit</button></div>
+        ${c.feed_url ? '<button class="btn ghost sm" data-sync>Check feed</button>' : ''}<a class="btn ghost sm" href="/drop/${esc(c.id)}" target="_blank" rel="noopener">${c.drop_locked ? '🔒 ' : ''}Drop Page</a><button class="btn ghost sm" data-wf>Workflow &amp; upload</button><button class="btn ghost sm" data-add>Add to playlist</button><button class="btn ghost sm" data-edit>Edit</button></div>
     </article>`;
   }
   function drawList() {

@@ -5,6 +5,107 @@ window.IntakeView = (() => {
   const ST_LABEL = { complete: 'Complete', ready: 'Ready', staged_local: 'Staged locally', needs_keys: 'Needs R2 keys', needs_input: 'Needs input', failed: 'Failed' };
   const ST_CLS = { complete: 'ok', ready: 'a', staged_local: 'b', needs_keys: 'b', needs_input: '', failed: 'bad' };
 
+
+  let appData = null, qFilter = 'pending_review', dzSearch = '', pmCh = null;
+
+  async function loadApprovals() {
+    appData = await api('/api/approvals?status=' + encodeURIComponent(qFilter));
+    drawHubCards();
+    drawApprovalQueue();
+    drawDropZones();
+  }
+
+  function drawHubCards() {
+    const s = appData.summary, r2 = wf?.r2 || {};
+    $('opHubCards').innerHTML = [
+      [s.pending_review, 'Waiting for Approval', s.pending_review > 0 ? 'warn-c' : 'ok-c'],
+      [s.locked_drop_zones + ' / ' + s.total_channels, 'Drop Zones Locked', ''],
+      [r2.configured ? 'Live (R2)' : 'Staged Local', 'Cloud Storage (R2)', r2.configured ? 'ok-c' : ''],
+      [s.approved, 'Approved Items', 'ok-c'],
+    ].map(([v, l, c]) => `<div class="panel big-stat ${c}"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+  }
+
+  function drawApprovalQueue() {
+    const items = appData.items || [];
+    if (!items.length) {
+      $('opApprovalQueue').innerHTML = '<p class="small muted">No submissions in this filter right now. When a partner uploads on their /drop/{channel} page, it appears right here.</p>';
+      return;
+    }
+    $('opApprovalQueue').innerHTML = '<div class="tbl"><table><thead><tr><th>Channel</th><th>Title &amp; Source</th><th>Status</th><th>Cloud Path (R2)</th><th>Action</th></tr></thead><tbody>' +
+      items.map((x) => {
+        const st = x.review_status || 'pending_review';
+        const pill = st === 'approved' ? '<span class="pill ok">Approved</span>' : st === 'needs_fix' ? '<span class="pill b">Needs Fix</span>' : '<span class="pill a">Waiting for Approval</span>';
+        const src = (x.source_kind || 'upload').replaceAll('_', ' ');
+        return `<tr>
+          <td><b>${esc(x.channel_name || x.channel_id)}</b><div class="small muted">${esc(x.partner || '')}</div></td>
+          <td><b>${esc(x.title)}</b><div class="small muted">${esc(src)} · ${esc(x.duration_sec ? x.duration_sec + 's' : 'video')}${x.review_note ? ' · Note: ' + esc(x.review_note) : ''}</div></td>
+          <td>${pill}</td>
+          <td class="small mono muted">${esc(x.r2_media_key || '')}</td>
+          <td class="actions">
+            ${st !== 'approved' ? `<button type="button" class="btn primary sm" data-approve="${esc(x.guid)}">Approve</button>` : ''}
+            ${st !== 'needs_fix' ? `<button type="button" class="btn ghost sm" data-sendback="${esc(x.guid)}">Send Back</button>` : ''}
+          </td>
+        </tr>`;
+      }).join('') + '</tbody></table></div>';
+
+    $('opApprovalQueue').querySelectorAll('[data-approve]').forEach((b) => b.onclick = () => run(b, async () => {
+      await api('/api/approvals/' + encodeURIComponent(b.dataset.approve) + '/approve', { method: 'POST', json: { note: '' } });
+      toast('Approved! Added to Content Hub MRSS & ready for cloud delivery.');
+      await loadApprovals();
+      await loadChannelCard(selectedCh);
+    }, 'Approving'));
+
+    $('opApprovalQueue').querySelectorAll('[data-sendback]').forEach((b) => b.onclick = () => {
+      const note = prompt('Tell the partner what needs fixing (shown on their /drop/ page):', 'Please check video length or rights and upload again.');
+      if (note === null) return;
+      run(b, async () => {
+        await api('/api/approvals/' + encodeURIComponent(b.dataset.sendback) + '/send-back', { method: 'POST', json: { note } });
+        toast('Sent back with your note for the partner.');
+        await loadApprovals();
+      }, 'Sending back');
+    });
+  }
+
+  function drawDropZones() {
+    const q = dzSearch.trim().toLowerCase();
+    const list = (appData.channels || []).filter((c) => !q || (c.name + ' ' + c.id + ' ' + c.category).toLowerCase().includes(q));
+    $('opDropZones').innerHTML = '<div class="tbl"><table><thead><tr><th>Channel</th><th>Partner Lock</th><th>Pending</th><th>Approved</th><th>Actions</th></tr></thead><tbody>' +
+      list.slice(0, 65).map((c) => `<tr>
+        <td><b>${esc(c.name)}</b><div class="small muted">/drop/${esc(c.id)} · ${esc(c.category || '')}</div></td>
+        <td>${c.locked ? '<span class="pill ok">Locked</span>' : '<span class="pill b">Unlocked</span>'}</td>
+        <td>${c.pending_count ? `<span class="pill a">${c.pending_count} waiting</span>` : '<span class="small muted">0</span>'}</td>
+        <td class="small muted">${c.approved_count}</td>
+        <td class="actions">
+          <a class="btn ghost sm" href="/drop/${esc(c.id)}" target="_blank" rel="noopener">Open Drop Page</a>
+          <button type="button" class="btn ghost sm" data-cp="${esc(c.id)}">Copy Link</button>
+          <button type="button" class="btn ghost sm" data-lock="${esc(c.id)}" data-nm="${esc(c.name)}">Set / Reset Login</button>
+          <button type="button" class="btn ghost sm" data-opup="${esc(c.id)}">Upload as Operator</button>
+        </td>
+      </tr>`).join('') + '</tbody></table></div>';
+
+    $('opDropZones').querySelectorAll('[data-cp]').forEach((b) => b.onclick = async () => {
+      const url = location.origin + '/drop/' + b.dataset.cp;
+      try { await navigator.clipboard.writeText(url); toast('Copied ' + url); } catch { toast(url); }
+    });
+    $('opDropZones').querySelectorAll('[data-lock]').forEach((b) => b.onclick = () => openPassModal(b.dataset.lock, b.dataset.nm));
+    $('opDropZones').querySelectorAll('[data-opup]').forEach((b) => b.onclick = async () => {
+      selectedCh = b.dataset.opup;
+      $('inChPick').value = selectedCh; $('xmlCh').value = selectedCh; $('upCh').value = selectedCh;
+      await loadChannelCard(selectedCh);
+      $('upForm').scrollIntoView({ behavior: 'smooth' });
+      toast('Ready to upload as operator for ' + selectedCh);
+    });
+  }
+
+  function openPassModal(cid, name) {
+    pmCh = cid;
+    $('pmTitle').textContent = 'Partner Login · ' + name;
+    $('pmSub').textContent = 'Link: ' + location.origin + '/drop/' + cid + ' — Passcodes are hashed (scrypt) and never stored in plain text.';
+    $('pmInput').value = '';
+    $('pmOnce').hidden = true;
+    $('passModal').hidden = false;
+  }
+
   async function load(preselect) {
     if (preselect) selectedCh = preselect;
     [wf, chData] = await Promise.all([api('/api/workflows'), api('/api/channels')]);
@@ -13,6 +114,7 @@ window.IntakeView = (() => {
     drawTop();
     await loadChannelCard(selectedCh);
     drawQueueAndAudit();
+    await loadApprovals();
   }
 
   function fillSelects() {

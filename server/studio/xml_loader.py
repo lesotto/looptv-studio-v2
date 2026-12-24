@@ -176,11 +176,11 @@ def parse_mrss(raw_xml: str, channel_id: str | None = None, full_episode: bool =
 
         duration = _parse_duration(dur_raw)
 
-        thumb_el = (
-            (m_content.find(f"{{{NS_MEDIA}}}thumbnail") if m_content is not None else None)
-            or (m_group.find(f"{{{NS_MEDIA}}}thumbnail") if m_group is not None else None)
-            or el.find(f"{{{NS_MEDIA}}}thumbnail")
-        )
+        thumb_el = m_content.find(f"{{{NS_MEDIA}}}thumbnail") if m_content is not None else None
+        if thumb_el is None and m_group is not None:
+            thumb_el = m_group.find(f"{{{NS_MEDIA}}}thumbnail")
+        if thumb_el is None:
+            thumb_el = el.find(f"{{{NS_MEDIA}}}thumbnail")
         thumb_url = (thumb_el.attrib.get("url") or "").strip() if thumb_el is not None else ""
 
         rating = (
@@ -347,7 +347,8 @@ def export_channel_mrss(channel_id: str, base_url: str) -> bytes:
 
     # 2. Validated intake items queued for this channel (not yet in assets)
     for it in DB.get("intake_items", {}).values():
-        if it.get("channel_id") != channel_id or it["guid"] in seen or it.get("state") == "error":
+        rs = it.get("review_status") or "approved"
+        if it.get("channel_id") != channel_id or it["guid"] in seen or it.get("state") == "error" or rs != "approved":
             continue
         seen.add(it["guid"])
         e = ET.SubElement(ch_el, "item")

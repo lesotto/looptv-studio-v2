@@ -1,13 +1,13 @@
 (() => {
   const { api, esc, lib, run, toast, mmss, screen, SLOT } = LT, $ = (id) => document.getElementById(id);
   let cat = null, win = null, plV = null, plPart = 'lunch', plPlayer = null, jobTimer = null;
-  const VIEWS = ['studio', 'venues', 'channels', 'intake', 'playlists', 'library', 'setup'];
+  const VIEWS = ['studio', 'venues', 'channels', 'intake', 'playlists', 'library', 'guide', 'setup'];
 
   async function nav() {
     const [name, arg] = (location.hash.slice(1) || 'studio').split('/'), view = VIEWS.includes(name) ? name : 'studio';
     VIEWS.forEach((x) => { $('v-' + x).hidden = x !== view; const a = document.querySelector(`.tabs a[href="#${x}"]`); view === x ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
     document.querySelectorAll('main video').forEach((v) => v.pause()); if (win) { win.destroy(); win = null; } clearTimeout(jobTimer); window.scrollTo(0, 0);
-    try { cat = await api('/api/catalog'); await { studio: () => {}, venues: () => venues(arg), channels: () => ChannelsView.show(), intake: () => IntakeView.show(arg), playlists: () => playlists(arg), library, setup }[view](); } catch (e) { toast(e.message, true); }
+    try { cat = await api('/api/catalog'); await { studio: () => {}, venues: () => venues(arg), channels: () => ChannelsView.show(), intake: () => IntakeView.show(arg), playlists: () => playlists(arg), library, guide: () => GuideView.show(), setup }[view](); } catch (e) { toast(e.message, true); }
   }
 
   function venues(id) {
